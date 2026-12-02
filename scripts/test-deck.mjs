@@ -165,15 +165,26 @@ async function main() {
   check('no reviews → new cards in order', mixNewCards([], N(3)).join(' ') === 'n1 n2 n3');
   check('one review opens the run', mixNewCards(R(1), N(2)).join(' ') === 'r1 n1 n2');
 
-  console.log('\nmergeArrivals — late cards join the part of the run still ahead');
+  console.log('\nmergeArrivals — the run follows the deck as it is now (fresh = the whole current deck)');
   const C = (key, kind) => ({ key, kind });
+  const keys = (cs) => cs.map((c) => c.key).join(' ');
   const run = [C('a', 'review'), C('b', 'review'), C('c', 'review'), C('d', 'review'), C('e', 'review')];
-  const merged = mergeArrivals(run, 1, [C('b', 'review'), C('x', 'new'), C('y', 'review')], (c) => c.key).map((c) => c.key).join(' ');
+  // a was graded this session (behind the current card b), so the deck no longer holds it.
+  const deckNow = [C('b', 'review'), C('c', 'review'), C('d', 'review'), C('e', 'review')];
+  const merged = keys(mergeArrivals(run, 1, [...deckNow, C('x', 'new'), C('y', 'review')], (c) => c.key));
   check('cards up to the current one stay put; new card spread ahead; new review at the end; no duplicates',
     merged === 'a b c d x e y', merged);
-  check('nothing new → same array', mergeArrivals(run, 1, [C('a', 'review')], (c) => c.key) === run);
-  const done = mergeArrivals(run, 5, [C('x', 'new')], (c) => c.key).map((c) => c.key).join(' ');
+  check('nothing changed → same array', mergeArrivals(run, 1, deckNow, (c) => c.key) === run);
+  const done = keys(mergeArrivals(run, 5, [C('x', 'new')], (c) => c.key));
   check('a finished run picks up arrivals at the end', done === 'a b c d e x', done);
+  // Synced in: d was graded on another device, so it isn't due any more.
+  const synced = keys(mergeArrivals(run, 1, [C('b', 'review'), C('c', 'review'), C('e', 'review')], (c) => c.key));
+  check('a card ahead that the deck no longer holds leaves the run', synced === 'a b c e', synced);
+  const onScreen = keys(mergeArrivals(run, 2, [C('d', 'review'), C('e', 'review')], (c) => c.key));
+  check('the card on screen and those before it stay, even when they left the deck', onScreen === 'a b c d e', onScreen);
+  const withRepeat = [...run.slice(0, 3), { ...C('a', 'review'), repeat: true }, ...run.slice(3)];
+  const keptRepeat = keys(mergeArrivals(withRepeat, 1, [C('b', 'review'), C('c', 'review')], (c) => c.key));
+  check('a もう一度 repeat ahead stays (practice), departed cards go', keptRepeat === 'a b c a', keptRepeat);
 
   console.log('\nqueueRepeat — もう一度 comes back after REPEAT_GAP other cards, as practice');
   const rep = queueRepeat(run, 0);
