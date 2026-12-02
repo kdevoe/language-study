@@ -19,6 +19,7 @@
 // the app comes back to the foreground, and every minute while ops are waiting.
 
 import { supabase } from './supabase';
+import { isOffline } from './connectivity';
 import { done, openDb, req } from './idb';
 
 type Row = Record<string, unknown>;
@@ -43,7 +44,6 @@ export function registerReplay<A extends unknown[]>(name: string, fn: (...args: 
   handlers.set(name, fn as unknown as (...args: never[]) => Promise<SendResult>);
 }
 
-const isOffline = () => typeof navigator !== 'undefined' && navigator.onLine === false;
 
 /** The network or a passing state failed, not the request: try again later. */
 export const isRetryable = (status: number) => status === 0 || status === 401 || status === 408 || status === 429 || status >= 500;

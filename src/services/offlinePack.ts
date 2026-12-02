@@ -24,7 +24,7 @@
 
 import { useSyncExternalStore } from 'react';
 import {
-  ensureBuffer, fetchArticleTranslations, fetchProcessedArticleById, fetchReadyBufferArticles, fetchWorkParts, fetchWorks,
+  ensureBuffer, fetchArticleTranslations, fetchProcessedArticleById, fetchReadyBufferRemote, fetchWorkParts, fetchWorks,
   workPartArticleId, type ArticleBlock, type NewsArticle,
 } from './api';
 import { enrichArticle, isEnriched } from './enrich';
@@ -158,6 +158,8 @@ export function buildPack(userId: string): Promise<void> {
     };
     tick();
     try {
+      // Offline, the loaders answer from the pack itself: nothing to build from.
+      if (isOffline()) throw new Error('offline');
       void navigator.storage?.persist?.().catch(() => {});
       kept = (await packed<Record<string, string>>('translations')) ?? {};
       await yieldTurn();
@@ -168,7 +170,8 @@ export function buildPack(userId: string): Promise<void> {
       // Plan everything first so progress has a total.
       await ensureBuffer(userId);
       const [news, works, episodes, songs] = await Promise.all([
-        fetchReadyBufferArticles(userId, NEWS),
+        // From the server only: reading the pack's own copy here kept a month-old news list (Dec 2026).
+        fetchReadyBufferRemote(userId, NEWS),
         // A failed list fails the build, which keeps the last pack whole.
         fetchWorks(userId),
         fetchEpisodes(),

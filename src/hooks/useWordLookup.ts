@@ -6,6 +6,7 @@ import { canonicalWordKey } from '../services/wordKey';
 import { touchLock } from '../services/touchLock';
 import { GRAMMAR_POINTS } from '../services/grammar/catalogue';
 import type { GrammarHit } from '../services/grammar/reader';
+import { isOffline } from '../services/connectivity';
 
 // Word / sentence lookup shared by the Reader and the podcast player: tapping a
 // token opens WordModal, records the lookup against SRS (a lookup means the word
@@ -243,7 +244,7 @@ export function useWordLookup({ onWordTouched }: { onWordTouched?: (key: string)
     } catch (err) {
       console.error("Word lookup failed:", err);
       const timedOut = /timed out/i.test(err instanceof Error ? err.message : String(err));
-      const message = !navigator.onLine
+      const message = isOffline()
         ? 'Not in the offline dictionary. Try again once you’re online.'
         : timedOut
         ? 'Lookup timed out — the server is busy. Try again in a moment.'

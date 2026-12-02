@@ -9,6 +9,7 @@ import { useWordLookup } from '../../hooks/useWordLookup';
 import { WordModal } from '../WordModal';
 import { GRAMMAR_POINTS } from '../../services/grammar/catalogue';
 import { lookupWord as jmdictLookup } from '../../services/jmdict';
+import { isOffline } from '../../services/connectivity';
 import {
   fetchRecap, fetchTutorHistory, localDay, longreadErrorMessage, pollResearch, startLongread, streamTutor,
   practiceLine, type RecapRef, type ScreenContext, type TutorAction, type WorkRef,
@@ -249,7 +250,7 @@ export function TutorPanel() {
   const sendText = useCallback(async (raw: string) => {
     const message = raw.trim();
     const sentPhoto = photo;
-    if ((!message && !sentPhoto) || busy !== null || !navigator.onLine) return;
+    if ((!message && !sentPhoto) || busy !== null || isOffline()) return;
     addActivity('turns', 1);
     setDraft('');
     setPhoto(null);
