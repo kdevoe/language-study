@@ -590,7 +590,7 @@ function FlipSurface({ cardKey, index, total, word, revealed, onReveal, onAdvanc
 }) {
   return (
     <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: `1rem 1rem calc(1rem + ${PILE_SPACE})`, perspective: '1600px' }}>
-      <div style={{ width: '100%', maxWidth: '340px' }}>
+      <div style={{ width: '100%', maxWidth: 'var(--card-max)' }}>
         {/* Capped in px but scaled by vh so it never tucks under the nav.
             Clicks stop at the card: anything outside it (the flow wrapper)
             exits focus mode, so in-card taps must not bubble that far. */}
@@ -611,7 +611,7 @@ function FlipSurface({ cardKey, index, total, word, revealed, onReveal, onAdvanc
             // FRONT — the word to recall (furigana hidden), with a subtle flip hint.
             <CardFace>
               <FuriganaWord word={word} reveal={false} />
-              <div style={{ position: 'absolute', bottom: '1.5rem', left: 0, right: 0, display: 'flex', justifyContent: 'center', color: 'var(--text-muted)', opacity: 0.35 }}>
+              <div style={{ position: 'absolute', bottom: 'calc(1.5 * var(--card-u))', left: 0, right: 0, display: 'flex', justifyContent: 'center', color: 'var(--text-muted)', opacity: 0.35 }}>
                 <ChevronDown size={20} strokeWidth={1.5} />
               </div>
             </CardFace>
@@ -621,11 +621,11 @@ function FlipSurface({ cardKey, index, total, word, revealed, onReveal, onAdvanc
             // with the grade slider along the bottom edge.
             <CardFace back footer={footer}>
               <FuriganaWord word={word} reveal={true} />
-              <div style={{ fontSize: '1.1rem', color: 'var(--text-main)', marginTop: '1.5rem', lineHeight: 1.6, maxWidth: '28ch' }}>
+              <div style={{ fontSize: 'calc(1.1 * var(--card-u))', color: 'var(--text-main)', marginTop: 'calc(1.5 * var(--card-u))', lineHeight: 1.6, maxWidth: '28ch' }}>
                 {word.meaning}
               </div>
               {word.grammarNote && (
-                <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)', marginTop: '1rem', lineHeight: 1.6, maxWidth: '30ch' }}>
+                <div style={{ fontSize: 'calc(0.85 * var(--card-u))', color: 'var(--text-muted)', marginTop: 'calc(1 * var(--card-u))', lineHeight: 1.6, maxWidth: '30ch' }}>
                   {word.grammarNote}
                 </div>
               )}
@@ -636,8 +636,8 @@ function FlipSurface({ cardKey, index, total, word, revealed, onReveal, onAdvanc
                   className="sans"
                   title={word.jlptDerived ? 'Approximate level (inferred from kanji / frequency)' : undefined}
                   style={{
-                    marginTop: '1.5rem',
-                    fontSize: '0.7rem',
+                    marginTop: 'calc(1.5 * var(--card-u))',
+                    fontSize: 'calc(0.7 * var(--card-u))',
                     fontWeight: 800,
                     letterSpacing: '0.04em',
                     color: '#4a5d23',
@@ -679,7 +679,7 @@ function GrammarSurface({ cardKey, index, total, card, picked, revealed, tall, o
   const wrong = picked != null && picked !== card.answer;
   return (
     <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: `1rem 1rem calc(1rem + ${PILE_SPACE})`, perspective: '1600px' }}>
-      <div style={{ width: '100%', maxWidth: '340px' }}>
+      <div style={{ width: '100%', maxWidth: 'var(--card-max)' }}>
         <StudyCard
           cardKey={cardKey}
           index={index}
@@ -757,7 +757,7 @@ function FinishCard({ sessionCount, onDiscover }: { sessionCount: number; onDisc
       <motion.div
         initial={{ opacity: 0, y: 12 }}
         animate={{ opacity: 1, y: 0, transition: { duration: 0.2, ease: [0.22, 1, 0.36, 1] } }}
-        style={{ width: '100%', maxWidth: '340px' }}
+        style={{ width: '100%', maxWidth: 'var(--card-max)' }}
       >
         <motion.div
           onClick={() => !revealed && setRevealed(true)}
@@ -767,7 +767,7 @@ function FinishCard({ sessionCount, onDiscover }: { sessionCount: number; onDisc
           style={{
             position: 'relative',
             width: '100%',
-            height: 'min(540px, 62vh)',
+            height: 'min(calc(var(--card-max) * 470 / 296), 62vh)',
             transformStyle: 'preserve-3d',
             cursor: revealed ? 'default' : 'pointer',
           }}
@@ -777,15 +777,15 @@ function FinishCard({ sessionCount, onDiscover }: { sessionCount: number; onDisc
             <span
               className="serif"
               translate="no"
-              style={{ fontSize: '3.4rem', lineHeight: 1.15, color: 'var(--text-main)', letterSpacing: '0.08em' }}
+              style={{ fontSize: 'calc(3.4 * var(--card-u))', lineHeight: 1.15, color: 'var(--text-main)', letterSpacing: '0.08em' }}
             >
               完了
             </span>
             <span
               className="sans"
               style={{
-                marginTop: '1.2rem',
-                fontSize: '0.7rem',
+                marginTop: 'calc(1.2 * var(--card-u))',
+                fontSize: 'calc(0.7 * var(--card-u))',
                 fontWeight: 600,
                 letterSpacing: '0.28em',
                 textTransform: 'uppercase',
@@ -794,7 +794,7 @@ function FinishCard({ sessionCount, onDiscover }: { sessionCount: number; onDisc
             >
               Complete
             </span>
-            <div style={{ position: 'absolute', bottom: '1.5rem', left: 0, right: 0, display: 'flex', justifyContent: 'center', color: 'var(--text-muted)', opacity: 0.35 }}>
+            <div style={{ position: 'absolute', bottom: 'calc(1.5 * var(--card-u))', left: 0, right: 0, display: 'flex', justifyContent: 'center', color: 'var(--text-muted)', opacity: 0.35 }}>
               <ChevronDown size={20} strokeWidth={1.5} />
             </div>
           </CardFace>
@@ -804,17 +804,17 @@ function FinishCard({ sessionCount, onDiscover }: { sessionCount: number; onDisc
             back
             footer={
               onDiscover && (
-                <div style={{ flexShrink: 0, display: 'flex', justifyContent: 'center', padding: '0 1.1rem 1.35rem' }}>
+                <div style={{ flexShrink: 0, display: 'flex', justifyContent: 'center', padding: '0 calc(1.1 * var(--card-u)) calc(1.35 * var(--card-u))' }}>
                   <button
                     onClick={onDiscover}
                     style={{
-                      padding: '0.7rem 1.6rem',
+                      padding: 'calc(0.7 * var(--card-u)) calc(1.6 * var(--card-u))',
                       border: '1px solid var(--border-light)',
                       borderRadius: '999px',
                       backgroundColor: 'var(--bg-pure)',
                       boxShadow: '0 3px 10px rgba(143, 170, 116, 0.32)',
                       color: 'var(--text-main)',
-                      fontSize: '0.8rem',
+                      fontSize: 'calc(0.8 * var(--card-u))',
                       fontWeight: 600,
                       letterSpacing: '0.02em',
                       cursor: 'pointer',
@@ -826,22 +826,22 @@ function FinishCard({ sessionCount, onDiscover }: { sessionCount: number; onDisc
               )
             }
           >
-            <span className="serif" translate="no" style={{ fontSize: '1.4rem', color: 'var(--text-main)' }}>
+            <span className="serif" translate="no" style={{ fontSize: 'calc(1.4 * var(--card-u))', color: 'var(--text-main)' }}>
               お疲れさま
             </span>
-            <div style={{ display: 'flex', gap: '2.4rem', marginTop: '2.25rem' }}>
+            <div style={{ display: 'flex', gap: 'calc(2.4 * var(--card-u))', marginTop: 'calc(2.25 * var(--card-u))' }}>
               {stats.map((s) => (
-                <div key={s.label} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.45rem' }}>
-                  <span className="serif" style={{ fontSize: '1.8rem', lineHeight: 1, color: 'var(--text-main)' }}>
+                <div key={s.label} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 'calc(0.45 * var(--card-u))' }}>
+                  <span className="serif" style={{ fontSize: 'calc(1.8 * var(--card-u))', lineHeight: 1, color: 'var(--text-main)' }}>
                     {s.value}
                   </span>
-                  <span className="sans" style={{ fontSize: '0.65rem', letterSpacing: '0.06em', color: 'var(--text-muted)' }}>
+                  <span className="sans" style={{ fontSize: 'calc(0.65 * var(--card-u))', letterSpacing: '0.06em', color: 'var(--text-muted)' }}>
                     {s.label}
                   </span>
                 </div>
               ))}
             </div>
-            <span className="sans" style={{ marginTop: '1.4rem', fontSize: '0.72rem', color: 'var(--text-muted)', letterSpacing: '0.02em' }}>
+            <span className="sans" style={{ marginTop: 'calc(1.4 * var(--card-u))', fontSize: 'calc(0.72 * var(--card-u))', color: 'var(--text-muted)', letterSpacing: '0.02em' }}>
               {streak > 1 ? `${streak} days in a row — keep it going.` : 'Every review counts.'}
             </span>
           </CardFace>
@@ -864,8 +864,8 @@ function FuriganaWord({ word, reveal }: { word: WordData; reveal: boolean }) {
           <span key={i} style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'center' }}>
             <span
               style={{
-                height: '1.3rem',
-                fontSize: '1.05rem',
+                height: 'calc(1.3 * var(--card-u))',
+                fontSize: 'calc(1.05 * var(--card-u))',
                 lineHeight: 1,
                 color: 'var(--text-muted)',
                 fontFamily: 'var(--font-sans)',
@@ -877,7 +877,7 @@ function FuriganaWord({ word, reveal }: { word: WordData; reveal: boolean }) {
             >
               {s.kana}
             </span>
-            <span className="serif" style={{ fontSize: '3rem', lineHeight: 1.1, color: 'var(--text-main)' }}>
+            <span className="serif" style={{ fontSize: 'calc(3 * var(--card-u))', lineHeight: 1.1, color: 'var(--text-main)' }}>
               {s.kanji}
             </span>
           </span>
@@ -920,7 +920,7 @@ export function CardFace({ children, back = false, footer }: { children: React.R
           alignItems: 'center',
           justifyContent: 'center',
           textAlign: 'center',
-          padding: footer ? '1.6rem 1.75rem 1rem' : '2rem 1.75rem',
+          padding: footer ? 'calc(1.6 * var(--card-u)) calc(1.75 * var(--card-u)) calc(1 * var(--card-u))' : 'calc(2 * var(--card-u)) calc(1.75 * var(--card-u))',
         }}
       >
         {children}

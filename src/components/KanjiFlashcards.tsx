@@ -208,7 +208,7 @@ export function KanjiFlashcards({
       </div>
 
       <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: `1rem 1rem calc(1rem + ${PILE_SPACE})`, perspective: '1600px' }}>
-        <div style={{ width: '100%', maxWidth: '340px' }}>
+        <div style={{ width: '100%', maxWidth: 'var(--card-max)' }}>
           <StudyCard
             cardKey={`${card.kanji}#${index}`}
             index={index}
@@ -224,10 +224,10 @@ export function KanjiFlashcards({
             front={
               // FRONT — the keyword to recall the kanji from.
               <CardFace>
-                <span className="serif" style={{ fontSize: '2.3rem', lineHeight: 1.25, color: 'var(--text-main)', maxWidth: '12ch' }}>
+                <span className="serif" style={{ fontSize: 'calc(2.3 * var(--card-u))', lineHeight: 1.25, color: 'var(--text-main)', maxWidth: '12ch' }}>
                   {keyword}
                 </span>
-                <div style={{ position: 'absolute', bottom: '1.5rem', left: 0, right: 0, display: 'flex', justifyContent: 'center', color: 'var(--text-muted)', opacity: 0.35 }}>
+                <div style={{ position: 'absolute', bottom: 'calc(1.5 * var(--card-u))', left: 0, right: 0, display: 'flex', justifyContent: 'center', color: 'var(--text-muted)', opacity: 0.35 }}>
                   <ChevronDown size={20} strokeWidth={1.5} />
                 </div>
               </CardFace>
@@ -238,19 +238,19 @@ export function KanjiFlashcards({
               // tuning panel in docs/mockups/flashcard-feel-2.html.
               <CardFace back footer={<GradeSlider value={pick} onChange={setPick} onCommit={grade} />}>
                 <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', transform: 'translateY(-6px)' }}>
-                  <span className="serif" translate="no" style={{ fontSize: '7.2rem', lineHeight: 1, color: 'var(--text-main)' }}>
+                  <span className="serif" translate="no" style={{ fontSize: 'calc(7.2 * var(--card-u))', lineHeight: 1, color: 'var(--text-main)' }}>
                     {card.kanji}
                   </span>
-                  <span className="serif" style={{ fontSize: '1.2rem', color: 'var(--text-main)', marginTop: '0.6rem' }}>{keyword}</span>
+                  <span className="serif" style={{ fontSize: 'calc(1.2 * var(--card-u))', color: 'var(--text-main)', marginTop: 'calc(0.6 * var(--card-u))' }}>{keyword}</span>
                   {(on || kun) && (
-                    <div style={{ display: 'flex', gap: '0.8rem', justifyContent: 'center', flexWrap: 'wrap', marginTop: '0.8rem', fontSize: '0.68rem', color: 'var(--text-muted)' }}>
-                      {on && <span>音 <span className="serif" style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-main)' }}>{on}</span></span>}
-                      {kun && <span>訓 <span className="serif" style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-main)' }}>{kun}</span></span>}
+                    <div style={{ display: 'flex', gap: 'calc(0.8 * var(--card-u))', justifyContent: 'center', flexWrap: 'wrap', marginTop: 'calc(0.8 * var(--card-u))', fontSize: 'calc(0.68 * var(--card-u))', color: 'var(--text-muted)' }}>
+                      {on && <span>音 <span className="serif" style={{ fontSize: 'calc(0.8 * var(--card-u))', fontWeight: 600, color: 'var(--text-main)' }}>{on}</span></span>}
+                      {kun && <span>訓 <span className="serif" style={{ fontSize: 'calc(0.8 * var(--card-u))', fontWeight: 600, color: 'var(--text-main)' }}>{kun}</span></span>}
                     </div>
                   )}
-                  {parts && <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginTop: '0.35rem' }}>{parts}</div>}
+                  {parts && <div style={{ fontSize: 'calc(0.72 * var(--card-u))', color: 'var(--text-muted)', marginTop: 'calc(0.35 * var(--card-u))' }}>{parts}</div>}
                   {known.length > 0 && (
-                    <div style={{ display: 'flex', justifyContent: 'center', gap: '1.2rem', flexWrap: 'wrap', marginTop: '1.6rem' }}>
+                    <div style={{ display: 'flex', justifyContent: 'center', gap: 'calc(1.2 * var(--card-u))', flexWrap: 'wrap', marginTop: 'calc(1.6 * var(--card-u))' }}>
                       {known.map((w) => <KnownWord key={w.surface} word={w} />)}
                     </div>
                   )}
@@ -268,8 +268,8 @@ export function KanjiFlashcards({
 function KnownWord({ word }: { word: WordData }) {
   const meaning = (word.meaning ?? '').split(/[;,]/)[0].trim();
   return (
-    <span style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', maxWidth: '7.5rem' }}>
-      <span translate="no" className="serif" style={{ fontSize: '1.1rem', lineHeight: 1.2, color: 'var(--text-main)' }}>
+    <span style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', maxWidth: 'calc(7.5 * var(--card-u))' }}>
+      <span translate="no" className="serif" style={{ fontSize: 'calc(1.1 * var(--card-u))', lineHeight: 1.2, color: 'var(--text-main)' }}>
         {furiganaSegments(word).map((s, i) =>
           s.kanji === s.kana
             ? <span key={i}>{s.kanji}</span>
@@ -277,11 +277,11 @@ function KnownWord({ word }: { word: WordData }) {
               <ruby key={i}>
                 {s.kanji}
                 {/* Always shown: the reader's global rt style hides readings until tapped. */}
-                <rt className="sans" style={{ fontSize: '0.55rem', fontWeight: 600, color: 'var(--text-muted)', letterSpacing: '0.02em', opacity: 1, transform: 'none' }}>{s.kana}</rt>
+                <rt className="sans" style={{ fontSize: 'calc(0.55 * var(--card-u))', fontWeight: 600, color: 'var(--text-muted)', letterSpacing: '0.02em', opacity: 1, transform: 'none' }}>{s.kana}</rt>
               </ruby>
             ))}
       </span>
-      <span className="sans" style={{ fontSize: '0.62rem', color: 'var(--text-muted)', lineHeight: 1.3, marginTop: '0.1rem', textAlign: 'center' }}>
+      <span className="sans" style={{ fontSize: 'calc(0.62 * var(--card-u))', color: 'var(--text-muted)', lineHeight: 1.3, marginTop: 'calc(0.1 * var(--card-u))', textAlign: 'center' }}>
         {meaning}
       </span>
     </span>

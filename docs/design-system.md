@@ -86,6 +86,8 @@ Fonts: **Shippori Mincho** (`--font-serif`) and **Inter** (`--font-sans`).
 
 **Borders:** default to none. Use a 1px `--border-light` hairline only when a surface would otherwise vanish against its background (a card on the page, an input that needs a box). Prefer a **bottom hairline** over a full box for text inputs.
 
+**Screen sizes:** one layout, phone first. At 700px and wider (iPad mini and up, `docs/mockups/ipad-mini.html`, B) the tokens at the top of `index.css` scale it: the root font goes to 110%, the page column from 600 to 680px (640px when reading), reading text ×1.1, and the study card from 340px to `min(480px, 64vw, 42vh)`. Everything on a study card is sized in `--card-u` (`calc(N * var(--card-u))`, never `rem`), which follows the card's width, so a bigger card has bigger contents in the same proportions. Use the tokens for new column and card widths, not fixed pixels.
+
 * * *
 ## 5. Motion
 | Use | Easing |

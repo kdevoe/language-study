@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="ja" translate="no">
+<head>
+<meta charset="UTF-8">
+<meta name="google" content="notranslate">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>Mockup — iPad mini</title>
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Shippori+Mincho:wght@400;500;600;700&family=Noto+Serif+JP:wght@500&display=swap');
+
+/* Tokens copied from src/index.css */
+:root {
+  --bg-color: #f5f5f0;
+  --bg-pure: #ffffff;
+  --bg-card: #f0f0e8;
+  --text-main: #2d2d2d;
+  --text-muted: #666666;
+  --accent-primary: #d4e0e8;
+  --accent-progress: #8fb0c4;
+  --border-light: #e0e0d8;
+  --olive: #4a5d23;
+  --font-serif: 'Shippori Mincho', serif;
+  --font-chat: 'Noto Serif JP', 'Shippori Mincho', serif;
+  --font-sans: 'Inter', sans-serif;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { font-family: var(--font-sans); background: #e9e9e2; color: var(--text-main); line-height: 1.6; -webkit-font-smoothing: antialiased; padding: 2rem 1rem 4rem; }
+button { font-family: inherit; color: inherit; }
+svg.i { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+
+/* ── Page chrome ── */
+.mock-header { max-width: 980px; margin: 0 auto 1.4rem; text-align: center; }
+.mock-header .kicker { font-size: 0.65rem; font-weight: 800; letter-spacing: 0.2em; color: var(--olive); }
+.mock-header h1 { font-family: var(--font-serif); font-size: 1.8rem; font-weight: 500; margin: 0.4rem 0 0.6rem; }
+.mock-header p { color: var(--text-muted); font-size: 0.9rem; max-width: 760px; margin: 0 auto; }
+.controls { display: flex; justify-content: center; gap: 0.6rem 1.4rem; margin-top: 1.2rem; flex-wrap: wrap; }
+.ctl { display: flex; gap: 0.5rem; align-items: center; }
+.ctl .lbl { font-size: 0.62rem; font-weight: 800; letter-spacing: 0.16em; color: var(--text-muted); }
+.pill-seg { display: inline-flex; background: var(--border-light); border-radius: 100px; padding: 3px; flex-wrap: wrap; }
+.pill-seg button { border: none; background: transparent; cursor: pointer; font-size: 0.78rem; font-weight: 600; color: var(--text-muted); padding: 0.35rem 0.9rem; border-radius: 100px; }
+.pill-seg button.on { background: var(--bg-pure); color: var(--text-main); box-shadow: 0 2px 8px rgba(0,0,0,0.1); }
+
+.stage { display: flex; justify-content: center; gap: 1.6rem; flex-wrap: wrap; align-items: flex-start; margin: 0 auto; }
+.wrap { display: flex; flex-direction: column; align-items: center; gap: 0.7rem; }
+.wrap-label { font-size: 0.62rem; font-weight: 800; letter-spacing: 0.18em; color: var(--text-muted); }
+.wrap-note { font-size: 0.75rem; color: var(--text-muted); text-align: center; line-height: 1.5; }
+.frame { border-radius: 30px; border: 9px solid #1c1c1c; box-shadow: 0 30px 60px rgba(0,0,0,0.22); overflow: hidden; background: var(--bg-color); }
+.scaler { transform-origin: top left; }
+
+/* Actual size: one device, 1:1, filling the window (open this on the iPad). */
+body.actual { padding: 0; background: var(--bg-color); }
+body.actual .mock-header { position: fixed; z-index: 10; left: 0; right: 0; bottom: 0; margin: 0; padding: 0.5rem 0.75rem calc(0.5rem + env(safe-area-inset-bottom)); background: rgba(233,233,226,0.94); backdrop-filter: blur(8px); max-width: none; }
+body.actual .mock-header .kicker, body.actual .mock-header h1, body.actual .mock-header p { display: none; }
+body.actual .controls { margin-top: 0; gap: 0.4rem 0.8rem; }
+body.actual .stage { display: block; }
+body.actual .wrap-label, body.actual .wrap-note { display: none; }
+body.actual .frame { border: none; border-radius: 0; box-shadow: none; }
+body.actual .scaler { transform: none !important; }
+
+/* ── The device screen: every app size below is in em of .dev (16px, or 17.6px in B)
+      and cqw/cqh of the screen, so the mockup follows the app's real rules. ── */
+.dev { position: relative; container-type: size; overflow: hidden; background: var(--bg-color); font-size: 16px; display: flex; flex-direction: column; }
+.dev.scale-b { font-size: 17.6px; }
+.page { flex: 1; overflow: hidden; display: flex; flex-direction: column; align-items: center; }
+.col { width: 100%; max-width: 600px; padding: 3.2em 1.25em 0; display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.dev.scale-b .col { max-width: 680px; }
+.dev.scale-b .col.reader { max-width: 640px; }
+
+/* Heading */
+.heading { display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.6em; }
+.heading h2 { font-family: var(--font-serif); font-weight: 500; font-size: 2em; line-height: 1.2; }
+.muted { color: var(--text-muted); }
+
+/* Bottom nav (BottomNav.tsx: 392px row) */
+.nav { flex: none; height: 4.7em; background: var(--bg-pure); border-top: 1px solid var(--border-light); display: flex; justify-content: center; padding-top: 0.55em; }
+.nav-row { display: flex; justify-content: space-evenly; width: 100%; max-width: 392px; }
+.nav-b { display: flex; flex-direction: column; align-items: center; gap: 0.3em; font-size: 0.56em; font-weight: 700; letter-spacing: 0.08em; color: var(--text-muted); }
+.nav-b .pill { width: 3.4em; height: 2.2em; border-radius: 100px; display: flex; align-items: center; justify-content: center; font-size: 1.78em; }
+.nav-b.on { color: var(--text-main); }
+.nav-b.on .pill { background: var(--accent-primary); }
+.nav-b svg.i { width: 1em; height: 1em; }
+
+/* ── Flashcards ── */
+.flow { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.prog { display: flex; justify-content: space-between; align-items: center; font-size: 0.62em; font-weight: 700; letter-spacing: 0.12em; color: var(--text-muted); }
+.prog .x { display: flex; gap: 1.6em; align-items: center; }
+.bar { height: 3px; background: var(--border-light); border-radius: 3px; margin-top: 0.75em; overflow: hidden; }
+.bar i { display: block; height: 100%; width: 25%; background: var(--accent-progress); }
+.card-area { flex: 1; display: flex; align-items: center; justify-content: center; padding: 1em 1em calc(1em + 22px); min-height: 0; }
+.card-box { width: 100%; max-width: 340px; position: relative; aspect-ratio: 296 / 470; max-height: 74cqh; }
+.big .card-box { max-width: min(480px, 64cqw); max-height: 76cqh; }
+.land .card-box { max-height: 74cqh; width: auto; height: 74cqh; max-width: none; }
+.land.big .card-box { height: 80cqh; max-height: 80cqh; }
+.sheet { position: absolute; left: 50%; transform: translateX(-50%); background: var(--bg-pure); border-radius: 22px; }
+.sheet.s2 { width: 88%; bottom: -16px; height: 40px; opacity: 0.45; }
+.sheet.s1 { width: 94%; bottom: -8px; height: 40px; opacity: 0.75; box-shadow: 0 4px 12px rgba(0,0,0,0.04); }
+.face { position: absolute; inset: 0; background: var(--bg-pure); border-radius: 22px; box-shadow: 0 18px 40px rgba(0,0,0,0.10), 0 2px 6px rgba(0,0,0,0.04); display: flex; flex-direction: column; overflow: hidden; }
+.big .face, .big .sheet { border-radius: 28px; }
+.face-body { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 2em 1.75em; }
+.face.back .face-body { padding: 1.6em 1.75em 1em; }
+.big .face-body { padding: 2.4em 2.2em; }
+.big .face.back .face-body { padding: 2em 2.2em 1.2em; }
+.word { font-family: var(--font-serif); font-size: 3em; line-height: 1.1; }
+.big .word { font-size: 4.3em; }
+.word ruby rt { font-family: var(--font-sans); font-size: 0.3em; font-weight: 600; color: var(--text-muted); letter-spacing: 0.05em; padding-bottom: 0.15em; }
+.big .word ruby rt { font-size: 0.27em; }
+.meaning { font-size: 1.1em; margin-top: 1.5em; line-height: 1.6; max-width: 28ch; }
+.big .meaning { font-size: 1.45em; margin-top: 1.4em; }
+.note { font-size: 0.85em; color: var(--text-muted); margin-top: 1em; line-height: 1.6; max-width: 30ch; }
+.big .note { font-size: 1.05em; }
+.lvl { margin-top: 1.5em; font-size: 0.7em; font-weight: 800; letter-spacing: 0.04em; color: var(--olive); opacity: 0.85; }
+.big .lvl { font-size: 0.85em; }
+.hint { position: absolute; bottom: 1.5em; left: 0; right: 0; display: flex; justify-content: center; color: var(--text-muted); opacity: 0.35; }
+.big .hint svg.i { width: 28px; height: 28px; }
+/* GradeSlider.tsx */
+.slider-wrap { padding: 0 1.1em 1.6em; }
+.big .slider-wrap { padding: 0 1.5em 2em; }
+.slider { display: flex; height: 44px; padding: 4px; border-radius: 100px; background: var(--border-light); }
+.big .slider { height: 56px; padding: 5px; }
+.slider span { flex: 1; display: flex; align-items: center; justify-content: center; border-radius: 100px; font-family: var(--font-serif); font-size: 0.84em; color: var(--text-muted); }
+.big .slider span { font-size: 1.05em; }
+.slider span.on { background: var(--bg-pure); color: var(--text-main); font-weight: 600; box-shadow: 0 2px 8px rgba(0,0,0,0.08); }
+/* Grammar card (index.css .gcard-*) */
+.gk { font-size: 0.62em; font-weight: 800; letter-spacing: 0.14em; color: var(--text-muted); text-transform: uppercase; margin-bottom: 1.3em; }
+.big .gk { font-size: 0.75em; }
+.gsent { font-family: var(--font-chat); font-weight: 500; font-size: 1.25em; line-height: 1.9; max-width: 16em; }
+.big .gsent { font-size: 1.75em; }
+.gblank { display: inline-block; width: 2.6em; border-bottom: 1.5px solid var(--text-main); margin: 0 0.15em; transform: translateY(-0.2em); }
+.gchoices { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.75em; margin-top: 2em; }
+.gchoice { min-width: 5.2em; padding: 0.55em 1.1em 0.6em; border: 1px solid var(--border-light); border-radius: 100px; background: var(--bg-pure); font-family: var(--font-chat); font-weight: 500; font-size: 1.15em; }
+.big .gchoice { font-size: 1.5em; min-width: 4.6em; }
+
+/* ── Home ── */
+.ha { background: var(--bg-card); border-radius: 18px; padding: 0.9em 1.1em 1em; box-shadow: 0 4px 25px rgba(0,0,0,0.03); }
+.ha-k { display: flex; align-items: center; gap: 0.5em; font-size: 0.7em; font-weight: 700; color: var(--text-muted); margin-bottom: 0.5em; }
+.ha-k b { width: 1.6em; height: 1.6em; border-radius: 50%; border: 1px solid var(--border-light); display: inline-flex; align-items: center; justify-content: center; font-weight: 600; font-size: 0.9em; }
+.ha-t { font-family: var(--font-chat); font-weight: 500; font-size: 1.05em; line-height: 1.7; }
+.sec { margin-top: 2em; }
+.sec-ic { color: var(--text-muted); margin-bottom: 0.6em; }
+.sec-ic svg.i { width: 1.1em; height: 1.1em; }
+.row-card { background: var(--bg-pure); border-radius: 16px; padding: 1em 1.2em; display: flex; align-items: center; justify-content: space-between; box-shadow: 0 4px 25px rgba(0,0,0,0.04); }
+.num { font-family: var(--font-serif); font-size: 1.6em; } .num small { font-size: 0.5em; margin-left: 0.2em; }
+.go { font-family: var(--font-serif); font-size: 0.9em; color: var(--text-muted); display: flex; align-items: center; gap: 0.3em; }
+.go svg.i { width: 1em; height: 1em; }
+.cont-t { font-family: var(--font-serif); font-size: 1.15em; line-height: 1.4; }
+.cont-m { font-size: 0.72em; color: var(--text-muted); margin-top: 0.3em; }
+.cont-bar { height: 3px; background: var(--border-light); border-radius: 3px; margin-top: 0.8em; }
+.cont-bar i { display: block; height: 100%; width: 40%; background: var(--accent-progress); border-radius: 3px; }
+.kanji-row { display: flex; gap: 0.7em; }
+.kanji-row div { flex: 1; background: var(--bg-pure); border-radius: 14px; padding: 0.8em 0 0.7em; text-align: center; box-shadow: 0 4px 25px rgba(0,0,0,0.04); }
+.kanji-row b { display: block; font-family: var(--font-serif); font-weight: 500; font-size: 2em; line-height: 1.2; }
+.kanji-row span { font-size: 0.68em; color: var(--text-muted); }
+.news { background: var(--bg-pure); border-radius: 16px; padding: 1.1em 1.2em; box-shadow: 0 4px 25px rgba(0,0,0,0.04); }
+.news + .news { margin-top: 0.8em; }
+.news-k { font-size: 0.62em; font-weight: 800; letter-spacing: 0.12em; color: var(--text-muted); }
+.news-t { font-family: var(--font-serif); font-size: 1.15em; line-height: 1.45; margin-top: 0.35em; }
+
+/* ── Reader (Reader.tsx: 18px body, line-height 2.2; title 2.5rem) ── */
+.reader .meta { font-size: 0.75em; color: var(--text-muted); margin-bottom: 1em; }
+.reader h1 { font-family: var(--font-serif); font-weight: 500; font-size: 2.5em; line-height: 1.3; margin-bottom: 0.8em; }
+.reader .rule { width: 40px; height: 1px; background: var(--text-muted); margin-bottom: 2em; }
+.reader .body { font-family: var(--font-serif); font-weight: 500; font-size: 18px; }
+.dev.scale-b .reader .body { font-size: 20px; }
+.reader p { line-height: 2.2; margin-bottom: 1.1em; }
+.reader rt { font-family: var(--font-sans); font-size: 0.45em; color: var(--text-muted); }
+</style>
+</head>
+<body>
+<div class="mock-header">
+  <div class="kicker">MOCKUP · IPAD MINI 744 × 1133</div>
+  <h1>The app on an iPad mini</h1>
+  <p>Today the iPad shows the phone layout: a 600px column and a 340px card. <b>A</b> only enlarges the study cards. <b>B</b> adds the rest: everything about 10% larger, a 680px column (640px for reading), and the reader's default text up to 20px. Phones stay exactly as they are. To see it at real size, open this on the iPad and choose <b>Actual size</b>.</p>
+  <div class="controls">
+    <div class="ctl"><span class="lbl">SCREEN</span>
+      <div class="pill-seg" id="screen">
+        <button data-v="front" class="on">単語 front</button><button data-v="back">単語 back</button><button data-v="grammar">文法</button><button data-v="home">Home</button><button data-v="reader">Reader</button>
+      </div></div>
+    <div class="ctl"><span class="lbl">ORIENTATION</span>
+      <div class="pill-seg" id="orient"><button data-v="port" class="on">Portrait</button><button data-v="land">Landscape</button></div></div>
+    <div class="ctl"><span class="lbl">VIEW</span>
+      <div class="pill-seg" id="view"><button data-v="side" class="on">Side by side</button><button data-v="actual">Actual size</button></div></div>
+    <div class="ctl" id="variant-ctl" style="display:none"><span class="lbl">VARIANT</span>
+      <div class="pill-seg" id="variant"><button data-v="now">Today</button><button data-v="a">A</button><button data-v="b" class="on">B</button></div></div>
+  </div>
+</div>
+<div class="stage" id="stage"></div>
+
+<script>
+const I = {
+  home: '<svg class="i" viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>',
+  book: '<svg class="i" viewBox="0 0 24 24"><path d="M12 6.5C10 5 7 4.5 3 5v13c4-.5 7 0 9 1.5 2-1.5 5-2 9-1.5V5c-4-.5-7 0-9 1.5zM12 6.5V19.5"/></svg>',
+  ear: '<svg class="i" viewBox="0 0 24 24"><path d="M4 15v-3a8 8 0 0 1 16 0v3"/><rect x="3" y="14" width="4" height="7" rx="1.5"/><rect x="17" y="14" width="4" height="7" rx="1.5"/></svg>',
+  layers: '<svg class="i" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5z"/><path d="m3 12.5 9 5 9-5"/><path d="m3 16.5 9 5 9-5"/></svg>',
+  down: '<svg class="i" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>',
+  right: '<svg class="i" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>',
+  x: '<svg class="i" viewBox="0 0 24 24" style="width:1.4em;height:1.4em"><path d="M6 6l12 12M18 6 6 18"/></svg>',
+  sliders: '<svg class="i" viewBox="0 0 24 24" style="width:1.1em;height:1.1em"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>',
+  ear2: '<svg class="i" viewBox="0 0 24 24" style="width:1.3em;height:1.3em"><path d="M4 15v-3a8 8 0 0 1 16 0v3"/><rect x="3" y="14" width="4" height="7" rx="1.5"/><rect x="17" y="14" width="4" height="7" rx="1.5"/></svg>',
+};
+const VARIANTS = {
+  now: { label: 'TODAY', note: 'Phone layout: 600px column, 340px card.', big: false, b: false },
+  a: { label: 'A · BIGGER CARDS', note: 'Cards up to 480px wide with type to match; nothing else changes.', big: true, b: false },
+  b: { label: 'B · BIGGER CARDS + TABLET SCALE', note: 'A, plus everything about 10% larger, a 680px column and 20px reading text.', big: true, b: true },
+};
+const state = { screen: 'front', orient: 'port', view: 'side', variant: 'b' };
+
+function nav(on) {
+  const b = (k, ic, t) => `<div class="nav-b${on === k ? ' on' : ''}"><span class="pill">${ic}</span>${t}</div>`;
+  return `<div class="nav"><div class="nav-row">${b('home', I.home, 'HOME')}${b('read', I.book, 'READ')}${b('listen', I.ear, 'LISTEN')}${b('review', I.layers, 'REVIEW')}</div></div>`;
+}
+
+function cardScreen(kind) {
+  let face;
+  if (kind === 'front') {
+    face = `<div class="face"><div class="face-body"><div class="word">経済</div><div class="hint">${I.down}</div></div></div>`;
+  } else if (kind === 'back') {
+    face = `<div class="face back"><div class="face-body">
+        <div class="word"><ruby>経<rt>けい</rt></ruby><ruby>済<rt>ざい</rt></ruby></div>
+        <div class="meaning">economy; economics</div>
+        <div class="note">Often in compounds: 経済的 (economical), 経済学 (economics).</div>
+        <div class="lvl">N4</div></div>
+      <div class="slider-wrap"><div class="slider"><span>もう一度</span><span>難しい</span><span class="on">正解</span><span>簡単</span></div></div></div>`;
+  } else {
+    face = `<div class="face"><div class="face-body">
+        <div class="gk">Particles with verbs</div>
+        <div class="gsent">図書館<span class="gblank"></span>静かに本を読みます。</div>
+        <div class="gchoices"><span class="gchoice">に</span><span class="gchoice">で</span></div></div></div>`;
+  }
+  // Focus mode, as on a tap into the deck: the nav is hidden and the card grows into the space.
+  return `<div class="page"><div class="col"><div class="flow">
+      <div class="prog"><span>${kind === 'grammar' ? 'GRAMMAR' : 'REVIEW'}</span><span class="x">3 / 12 ${I.x}</span></div>
+      <div class="bar"><i></i></div>
+      <div class="card-area"><div class="card-box"><div class="sheet s2"></div><div class="sheet s1"></div>${face}</div></div>
+    </div></div></div>`;
+}
+
+function homeScreen() {
+  return `<div class="page"><div class="col">
+      <div class="heading"><h2>Home</h2><span class="muted">${I.sliders}</span></div>
+      <div class="ha"><div class="ha-k"><b>ハ</b>ハルカ</div><div class="ha-t">今週のまとめができたよ。い形容詞とな形容詞が、まだちょっと混ざってるね。</div></div>
+      <div class="sec"><div class="sec-ic">${I.layers}</div>
+        <div class="row-card"><span class="num">8<small>枚</small></span><span class="go">始める ${I.right}</span></div></div>
+      <div class="sec"><div class="sec-ic">${I.book}</div>
+        <div class="row-card" style="display:block"><div class="cont-t">武雄温泉の赤い門と夜の紅葉</div><div class="cont-m">第2部 · あと6分</div><div class="cont-bar"><i></i></div></div></div>
+      <div class="sec"><div class="sec-ic">漢</div>
+        <div class="kanji-row"><div><b>済</b><span>settle</span></div><div><b>経</b><span>sutra</span></div><div><b>営</b><span>occupation</span></div></div></div>
+      <div class="sec"><div class="sec-ic">${I.ear}</div>
+        <div class="news"><div class="news-k">TECHNOLOGY</div><div class="news-t">AmazonとBest Buy、ゲームソフトのセールで競争</div></div>
+        <div class="news"><div class="news-k">WORLD</div><div class="news-t">スペインで右派が政権へ、サンチェス氏が党首を辞任</div></div></div>
+    </div></div>${nav('home')}`;
+}
+
+function readerScreen() {
+  return `<div class="page"><div class="col reader">
+      <div class="meta" style="display:flex;align-items:center;gap:1em"><span>12/1/2026</span><span>5分で読める</span><span style="margin-left:auto">${I.ear2}</span></div>
+      <h1>ゲームソフトの大きなセール</h1>
+      <div class="rule"></div>
+      <div class="body">
+        <p>アメリカでサイバーマンデーが<ruby>終<rt>お</rt></ruby>わった<ruby>後<rt>あと</rt></ruby>、インターネットの<ruby>店<rt>みせ</rt></ruby>であるAmazonとBest Buyは、ビデオゲームの<ruby>新<rt>あたら</rt></ruby>しいセールを<ruby>始<rt>はじ</rt></ruby>めました。</p>
+        <p>今回のセールでは、PlayStation 5やXboxは<ruby>安<rt>やす</rt></ruby>くなりませんでしたが、多くのゲームソフトの<ruby>値段<rt>ねだん</rt></ruby>がとても安くなりました。</p>
+        <p>この二つの大きな<ruby>会社<rt>かいしゃ</rt></ruby>は、ゲームを<ruby>売<rt>う</rt></ruby>るために強い<ruby>競争<rt>きょうそう</rt></ruby>をしています。</p>
+      </div>
+    </div></div>${nav('read')}`;
+}
+
+function device(key) {
+  const v = VARIANTS[key];
+  const land = state.orient === 'land';
+  const w = land ? 1133 : 744, h = land ? 744 : 1133;
+  const cls = ['dev', v.big ? 'big' : '', v.b ? 'scale-b' : '', land ? 'land' : ''].join(' ');
+  const s = state.screen;
+  const inner = s === 'home' ? homeScreen() : s === 'reader' ? readerScreen() : cardScreen(s);
+  return { w, h, html: `<div class="${cls}" style="width:${w}px;height:${h}px">${inner}</div>` };
+}
+
+function render() {
+  document.body.classList.toggle('actual', state.view === 'actual');
+  document.getElementById('variant-ctl').style.display = state.view === 'actual' ? '' : 'none';
+  const stage = document.getElementById('stage');
+  const keys = state.view === 'actual' ? [state.variant] : ['now', 'a', 'b'];
+  // Side by side: fit three across the window.
+  const land = state.orient === 'land';
+  const avail = Math.min(document.body.clientWidth - 32, 2400);
+  const devW = land ? 1133 : 744;
+  const perRow = window.innerWidth > 900 ? 3 : 1;
+  const scale = state.view === 'actual' ? 1 : Math.min(0.62, ((avail - (perRow - 1) * 28) / perRow - 20) / devW);
+  stage.innerHTML = keys.map((k) => {
+    const d = device(k);
+    if (state.view === 'actual') {
+      return `<div class="wrap"><div class="frame">${d.html.replace(/width:\d+px;height:\d+px/, 'width:100vw;height:100dvh')}</div></div>`;
+    }
+    return `<div class="wrap"><div class="wrap-label">${VARIANTS[k].label}</div>
+      <div class="frame" style="width:${d.w * scale + 18}px;height:${d.h * scale + 18}px"><div class="scaler" style="transform:scale(${scale})">${d.html}</div></div>
+      <div class="wrap-note" style="max-width:${d.w * scale}px">${VARIANTS[k].note}</div></div>`;
+  }).join('');
+}
+
+for (const id of ['screen', 'orient', 'view', 'variant']) {
+  document.getElementById(id).addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    state[id] = b.dataset.v;
+    document.querySelectorAll(`#${id} button`).forEach((x) => x.classList.toggle('on', x === b));
+    render();
+  });
+}
+window.addEventListener('resize', render);
+render();
+</script>
+</body>
+</html>

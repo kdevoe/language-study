@@ -37,12 +37,12 @@ export function GradeSlider({ value, onChange, onCommit }: {
     <div
       onClick={(e) => e.stopPropagation()}
       onPointerDown={(e) => e.stopPropagation()}
-      style={{ padding: '0 1.1rem 1.6rem', cursor: 'default' }}
+      style={{ padding: '0 calc(1.1 * var(--card-u)) calc(1.6 * var(--card-u))', cursor: 'default' }}
     >
       <div
         role="radiogroup"
         aria-label="How did it go?"
-        style={{ position: 'relative', display: 'flex', height: '44px', padding: '4px', borderRadius: '100px', backgroundColor: 'var(--border-light)' }}
+        style={{ position: 'relative', display: 'flex', height: 'calc(2.75 * var(--card-u))', padding: '4px', borderRadius: '100px', backgroundColor: 'var(--border-light)' }}
       >
         <div
           aria-hidden
@@ -74,7 +74,7 @@ export function GradeSlider({ value, onChange, onCommit }: {
                 border: 'none',
                 background: 'none',
                 cursor: 'pointer',
-                fontSize: '0.84rem',
+                fontSize: 'calc(0.84 * var(--card-u))',
                 fontWeight: on ? 700 : 500,
                 color: on ? 'var(--text-main)' : 'var(--text-muted)',
                 transition: 'color 0.4s cubic-bezier(0.4, 0, 0.2, 1)',
