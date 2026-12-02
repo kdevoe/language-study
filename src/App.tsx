@@ -39,6 +39,8 @@ import { clearPack, refreshPackIfStale } from './services/offlinePack'
 import { isOffline } from './services/packStore'
 
 const DEV_MODE = import.meta.env.VITE_DEV_MODE === 'true';
+// Away this long (and this long since the last pull): re-sync progress on return.
+const RESYNC_AWAY_MS = 5 * 60_000;
 if (DEV_MODE) console.log('%c🛠 DEV MODE ACTIVE', 'color: #4a5d23; font-weight: bold; font-size: 14px');
 
 function App() {
@@ -448,6 +450,34 @@ function App() {
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOnboarded, session]);
+
+  // Back in the app after a while away: push what's queued, then pull progress
+  // made on other devices. Start-up does this once, but an iOS home-screen app
+  // can sit in memory for days, so a morning open never re-pulled and kanji
+  // graded on the iPad the night before were still due on the iPhone.
+  useEffect(() => {
+    const uid = session?.user?.id;
+    if (!isOnboarded || !uid) return;
+    let hiddenAt = 0;
+    let lastSync = Date.now();
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); return; }
+      const now = Date.now();
+      if (!hiddenAt || now - hiddenAt < RESYNC_AWAY_MS || now - lastSync < RESYNC_AWAY_MS) return;
+      hiddenAt = 0;
+      lastSync = now;
+      flushOutbox()
+        .then(() => useAppStore.getState().syncSrsWithSupabase(uid))
+        .catch((e) => console.warn('[app] resume SRS sync failed:', e))
+        .then(() => useKanjiStore.getState().sync(uid))
+        .then(() => useKanjiStore.getState().introduceDaily(uid, Date.now()))
+        .catch((e) => console.warn('[app] resume kanji sync failed:', e))
+        .then(() => useGrammarStore.getState().sync(uid))
+        .catch((e) => console.warn('[app] resume grammar sync failed:', e));
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [isOnboarded, session?.user?.id]);
 
   useEffect(() => {
     const handleOnline = () => {
