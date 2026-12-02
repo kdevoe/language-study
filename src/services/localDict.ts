@@ -83,7 +83,8 @@ export async function localDictReady(): Promise<boolean> {
 }
 
 /** The browser says there's no connection (it can't tell a dead captive Wi-Fi, so callers also fall back on errors). */
-export const isOffline = () => typeof navigator !== 'undefined' && navigator.onLine === false;
+import { isOffline } from './connectivity';
+export { isOffline };
 
 /** Shard bytes → rows. Vite's dev server sends .gz with Content-Encoding (already unzipped), production doesn't. */
 async function readShard(res: Response): Promise<Row[]> {

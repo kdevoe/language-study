@@ -333,8 +333,18 @@ export async function fetchCachedArticlesFromSupabase(userId: string): Promise<R
  *  isn't in today's raw NewsAPI fetch (the original "invisible cached article"
  *  bug). Bounded and tiny (≤ buffer depth), newest first. */
 export async function fetchReadyBufferArticles(userId: string, limit = 10): Promise<NewsArticle[]> {
-  // Offline, or the fetch failed: the offline pack's copy, when there is one.
+  // Offline: the offline pack's copy, when there is one. Online, a failed fetch
+  // shows none rather than that copy: online the feed doesn't filter ready
+  // articles by what was read, so the pack's old ones came back (Dec 2026).
   if (isOffline()) return (await packed<NewsArticle[]>('news')) ?? [];
+  return fetchReadyBufferRemote(userId, limit).catch((e) => {
+    console.error('[api] fetchReadyBufferArticles failed:', e);
+    return [];
+  });
+}
+
+/** The ready buffer from the server only; throws when the fetch fails. The offline pack builds from this, never from its own copy. */
+export async function fetchReadyBufferRemote(userId: string, limit = 10): Promise<NewsArticle[]> {
   const { data, error } = await supabase
     .from('processed_news')
     .select('content')
@@ -343,10 +353,7 @@ export async function fetchReadyBufferArticles(userId: string, limit = 10): Prom
     .eq('status', 'ready')
     .order('created_at', { ascending: false })
     .limit(limit);
-  if (error) {
-    console.error('[api] fetchReadyBufferArticles failed:', error);
-    return (await packed<NewsArticle[]>('news')) ?? [];
-  }
+  if (error) throw new Error(error.message);
   return (data ?? []).map((r) => r.content as NewsArticle).filter(Boolean);
 }
 

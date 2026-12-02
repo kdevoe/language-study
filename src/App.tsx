@@ -330,7 +330,7 @@ function App() {
         return true;
       };
 
-      if (!navigator.onLine && openSaved()) {
+      if (isOffline() && openSaved()) {
         setIsInitializing(false);
         return;
       }

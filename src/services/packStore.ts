@@ -10,7 +10,8 @@ export type PackKey = `article:${string}` | `parts:${string}` | `episode:${strin
 let dbPromise: Promise<IDBDatabase | null> | null = null;
 export const packDb = () => (dbPromise ??= openDb('yugen-pack', 1, (d) => d.createObjectStore('items')));
 
-export const isOffline = () => typeof navigator !== 'undefined' && navigator.onLine === false;
+import { isOffline } from './connectivity';
+export { isOffline };
 
 /** Resolves `fallback` if `work` hasn't settled in `ms`. */
 function within<T>(work: Promise<T>, ms: number, fallback: T): Promise<T> {

@@ -5,6 +5,8 @@
 // (REST, RPC, edge functions) goes through countedFetch; the pack's audio and
 // cover downloads use plain fetch on signed URLs, so they don't count.
 
+import { missedServer, reachedServer } from './connectivity';
+
 let busy = 0;
 let lastDone = 0;
 const onStart = new Set<() => void>();
@@ -45,7 +47,12 @@ export const countedFetch: typeof fetch = async (input, init) => {
   started();
   try {
     const signal = timeoutSignal(input, init);
-    return await fetch(input, signal ? { ...init, signal } : init);
+    const res = await fetch(input, signal ? { ...init, signal } : init);
+    reachedServer();
+    return res;
+  } catch (e) {
+    missedServer();
+    throw e;
   } finally {
     busy--;
     lastDone = Date.now();
