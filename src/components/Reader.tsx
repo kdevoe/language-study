@@ -707,7 +707,7 @@ export function Reader({ initialArticle, onComplete, onOpenPart, bookmark, onBoo
           by id lets React reconcile in place across that swap — the furigana appears
           without remounting, so the `fade-in` animation never replays as a flash. The
           animation plays only on a genuine open (the loading → loaded branch flip). */}
-      <div key={currentArticle.id} ref={contentRef} className="reading-content fade-in" style={{ paddingBottom: 0, fontSize: `${readerFontSize || 18}px`, fontWeight: readerFontWeight || 500 }}>
+      <div key={currentArticle.id} ref={contentRef} className="reading-content fade-in" style={{ paddingBottom: 0, fontSize: `calc(${readerFontSize || 18}px * var(--reader-scale))`, fontWeight: readerFontWeight || 500 }}>
         <div style={{ marginBottom: '3rem' }}>
           <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginBottom: '1rem', display: 'flex', alignItems: 'center', gap: '1rem' }}>
             <span style={{ backgroundColor: 'var(--bg-card)', padding: '0.2rem 0.6rem', borderRadius: '4px' }}>{currentArticle.category}</span>

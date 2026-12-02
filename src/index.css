@@ -19,6 +19,29 @@
      so every other character falls through to Shippori. */
   --font-chat: 'Noto Serif JP', 'Shippori Mincho', serif;
   --font-sans: 'Inter', sans-serif;
+
+  /* Layout scale (docs/design-system.md §4, Screen sizes). Phones use these as they are;
+     the tablet block below raises them. --card-u is the study card's unit:
+     everything on a card is sized in it, so the card's contents grow with it. */
+  --page-col: 600px;
+  --reader-col: 600px;
+  --card-max: 340px;
+  --card-u: 1rem;
+  --reader-scale: 1;
+}
+
+/* Tablet (iPad mini and up, docs/mockups/ipad-mini.html, B): everything about
+   10% larger, a wider column, and study cards up to 480px with their contents
+   in proportion. 42vh keeps the card's height on screen in landscape. */
+@media (min-width: 700px) {
+  html { font-size: 110%; }
+  :root {
+    --page-col: 680px;
+    --reader-col: 640px;
+    --card-max: min(480px, 64vw, 42vh);
+    --card-u: calc(var(--card-max) * 16 / 340);
+    --reader-scale: 1.1;
+  }
 }
 
 * {
@@ -394,16 +417,16 @@ body.song-mode {
 /* A grammar card (GrammarSurface; mockup grammar-cards.html, 1): the pattern as a
    kicker, the sentence with a blank, two choices under it. Picked = the slider
    thumb's white + shadow; the answer on the back is marked like a recap fix. */
-.gcard-k { position: absolute; top: 1.3rem; left: 1rem; right: 1rem; font-family: var(--font-sans); font-size: 0.6rem; font-weight: 800; letter-spacing: 0.17em; text-transform: uppercase; color: var(--text-muted); opacity: 0.8; }
-.gcard-sent { font-family: var(--font-chat); font-weight: 500; font-size: 1.25rem; line-height: 1.9; max-width: 16em; color: var(--text-main); }
+.gcard-k { position: absolute; top: calc(1.3 * var(--card-u)); left: calc(1 * var(--card-u)); right: calc(1 * var(--card-u)); font-family: var(--font-sans); font-size: calc(0.6 * var(--card-u)); font-weight: 800; letter-spacing: 0.17em; text-transform: uppercase; color: var(--text-muted); opacity: 0.8; }
+.gcard-sent { font-family: var(--font-chat); font-weight: 500; font-size: calc(1.25 * var(--card-u)); line-height: 1.9; max-width: 16em; color: var(--text-main); }
 .gcard-blank { display: inline-block; min-width: 1.8em; height: 1.1em; border-bottom: 1.5px solid var(--text-muted); margin: 0 0.15em; vertical-align: baseline; }
 .gcard-fill { background: var(--accent-primary); border-radius: 3px; padding: 0 0.12em; }
-.gcard-choices { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.8rem; margin-top: 2.4rem; }
-.gcard-choice { min-width: 5.2rem; white-space: nowrap; padding: 0.55rem 1.1rem 0.6rem; border: 1px solid var(--border-light); border-radius: 100px; background: var(--bg-pure); font-family: var(--font-chat); font-weight: 500; font-size: 1.15rem; color: var(--text-main); cursor: pointer; transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1); -webkit-tap-highlight-color: transparent; }
+.gcard-choices { display: flex; flex-wrap: wrap; justify-content: center; gap: calc(0.8 * var(--card-u)); margin-top: calc(2.4 * var(--card-u)); }
+.gcard-choice { min-width: calc(5.2 * var(--card-u)); white-space: nowrap; padding: calc(0.55 * var(--card-u)) calc(1.1 * var(--card-u)) calc(0.6 * var(--card-u)); border: 1px solid var(--border-light); border-radius: 100px; background: var(--bg-pure); font-family: var(--font-chat); font-weight: 500; font-size: calc(1.15 * var(--card-u)); color: var(--text-main); cursor: pointer; transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1); -webkit-tap-highlight-color: transparent; }
 .gcard-choice:active { transform: scale(0.97); }
 .gcard-choice.on { border-color: transparent; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1); }
-.gcard-verdict { margin-top: 0.9rem; min-height: 1.2rem; font-family: var(--font-sans); font-size: 0.78rem; color: var(--text-muted); }
-.gcard-explain { margin-top: 1.1rem; max-width: 30ch; font-family: var(--font-sans); font-size: 0.88rem; line-height: 1.65; color: var(--text-main); }
+.gcard-verdict { margin-top: calc(0.9 * var(--card-u)); min-height: calc(1.2 * var(--card-u)); font-family: var(--font-sans); font-size: calc(0.78 * var(--card-u)); color: var(--text-muted); }
+.gcard-explain { margin-top: calc(1.1 * var(--card-u)); max-width: 30ch; font-family: var(--font-sans); font-size: calc(0.88 * var(--card-u)); line-height: 1.65; color: var(--text-main); }
 .gcard-jp { font-family: var(--font-chat); font-weight: 500; color: var(--text-main); }
 @keyframes studyFade { from { opacity: 0; } }
 @keyframes studyRise { 50% { transform: translateY(-6px) scale(1.012); } }

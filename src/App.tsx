@@ -950,7 +950,7 @@ function App() {
         paddingRight: '1.25rem',
         paddingBottom: isReading ? '1rem' : '0rem',
         paddingLeft: '1.25rem',
-        maxWidth: '600px', 
+        maxWidth: isReading ? 'var(--reader-col)' : 'var(--page-col)',
         margin: '0 auto', 
         width: '100%' 
       }}>
