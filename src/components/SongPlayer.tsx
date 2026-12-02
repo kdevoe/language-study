@@ -16,6 +16,7 @@ import { AddToListSheet } from './AddToListSheet';
 import { coverOf, useCoverMap } from './MusicParts';
 import { usePlaylists } from '../services/playlists';
 import { useTutorScreen } from './tutor/TutorProvider';
+import { captureError, errorDetail } from '../services/monitoring';
 
 // Song player (mockup docs/mockups/lyrics.html, phone B 霧): the whole player
 // sits on soft blue (body.song-mode). Cover, title and style open big; as the
@@ -98,6 +99,7 @@ export function SongPlayer({ song: initial, queue = [initial], context = null, o
   const [cover, setCover] = useState<string | null>(null);
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadDetail, setLoadDetail] = useState<string | null>(null);
   const [playing, setPlaying] = useState(false);
   const [rate, setRate] = useState(1);
   const [repeat, setRepeatState] = useState<Repeat>(sessionRepeat);
@@ -152,6 +154,7 @@ export function SongPlayer({ song: initial, queue = [initial], context = null, o
     const carry = carried?.songId === initial.id ? carried : null;
     carried = null;
     (async () => {
+      let step = 'song';
       try {
         const full = carry?.full ?? await fetchSong(initial.id);
         if (cancelled) return;
@@ -171,14 +174,17 @@ export function SongPlayer({ song: initial, queue = [initial], context = null, o
         const path = full.audio_path;
         if (!path) throw new Error('song has no audio');
         if (carry) { setAudioUrl(carry.url); return; }
+        step = 'saved copy';
         const local = await cachedAudioUrl('music', path);
         if (local) objectUrl = local;
+        step = 'audio link';
         const url = local ?? await songFileUrl(path);
         if (!local) saveAudio('music', path, url);
         if (!cancelled) setAudioUrl(url);
       } catch (e) {
         console.error('[song] load failed:', e);
-        if (!cancelled) setLoadError('曲を読み込めませんでした。');
+        captureError(e, { where: 'song-load', step });
+        if (!cancelled) { setLoadError('曲を読み込めませんでした。'); setLoadDetail(errorDetail(step, e)); }
       }
     })();
     return () => {
@@ -490,7 +496,12 @@ export function SongPlayer({ song: initial, queue = [initial], context = null, o
   }, [lookup.isOpen, play]);
 
   if (loadError) {
-    return <div style={{ padding: '4rem 1rem', textAlign: 'center', color: 'var(--text-muted)' }}>{loadError}</div>;
+    return (
+      <div style={{ padding: '4rem 1rem', textAlign: 'center', color: 'var(--text-muted)' }}>
+        {loadError}
+        {loadDetail && <div style={{ marginTop: '0.8rem', fontSize: '0.72rem', opacity: 0.7, wordBreak: 'break-word' }}>{loadDetail}</div>}
+      </div>
+    );
   }
   if (!song || !blocks) {
     return (

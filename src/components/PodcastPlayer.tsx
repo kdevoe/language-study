@@ -18,6 +18,7 @@ import { castMember } from '../data/podcastCast';
 import { isUnlockClip, sharedAudio } from '../services/sharedAudio';
 import { cachedAudioUrl, cleanPodcastBlob, saveAudio } from '../services/audioCache';
 import { useTutorScreen } from './tutor/TutorProvider';
+import { captureError, errorDetail } from '../services/monitoring';
 
 // Podcast player (docs/podcast-design.md §6.2, mockup docs/mockups/listen.html):
 // the transcript IS the interface. The playing sentence gets a soft tint, the
@@ -60,6 +61,7 @@ export function PodcastPlayer({ episode: initial }: { episode: PodcastEpisode })
   const [blocks, setBlocks] = useState<ArticleBlock[] | null>(null);
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadDetail, setLoadDetail] = useState<string | null>(null);
   const [playing, setPlaying] = useState(false);
   const [rate, setRate] = useState(1);
   const [now, setNow] = useState(0); // transport display only (~4 Hz)
@@ -105,6 +107,7 @@ export function PodcastPlayer({ episode: initial }: { episode: PodcastEpisode })
     let cancelled = false;
     let objectUrl: string | null = null;
     (async () => {
+      let step = 'episode';
       try {
         const full = await fetchEpisode(initial.id);
         if (cancelled) return;
@@ -115,14 +118,17 @@ export function PodcastPlayer({ episode: initial }: { episode: PodcastEpisode })
         enrichArticle(raw).then((enriched) => { if (!cancelled) setBlocks(enriched); });
         // A saved copy plays from the device; otherwise stream and save it for next time.
         const path = full.audio_path;
+        step = 'saved copy';
         const local = path ? await cachedAudioUrl('podcast', path) : null;
         if (local) objectUrl = local;
+        step = 'audio link';
         const url = local ?? await episodeAudioUrl(full);
         if (!local && path) saveAudio('podcast', path, url);
         if (!cancelled) setAudioUrl(url);
       } catch (e) {
         console.error('[player] load failed:', e);
-        if (!cancelled) setLoadError('エピソードを読み込めませんでした。');
+        captureError(e, { where: 'episode-load', step });
+        if (!cancelled) { setLoadError('エピソードを読み込めませんでした。'); setLoadDetail(errorDetail(step, e)); }
       }
     })();
     return () => {
@@ -485,7 +491,12 @@ export function PodcastPlayer({ episode: initial }: { episode: PodcastEpisode })
   };
 
   if (loadError) {
-    return <div style={{ padding: '4rem 1rem', textAlign: 'center', color: 'var(--text-muted)' }}>{loadError}</div>;
+    return (
+      <div style={{ padding: '4rem 1rem', textAlign: 'center', color: 'var(--text-muted)' }}>
+        {loadError}
+        {loadDetail && <div style={{ marginTop: '0.8rem', fontSize: '0.72rem', opacity: 0.7, wordBreak: 'break-word' }}>{loadDetail}</div>}
+      </div>
+    );
   }
   if (!ep || !blocks) {
     return (

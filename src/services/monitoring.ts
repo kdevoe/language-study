@@ -36,3 +36,13 @@ export function captureError(error: unknown, context?: Record<string, unknown>):
   console.error('[monitoring]', error, context ?? '');
   sentry?.captureException(error, context ? { extra: context } : undefined);
 }
+
+/** A short, readable reason for a failed load, shown in small text under the
+ *  error so a device-only failure can be read off the screen. `step` names
+ *  what was being loaded. */
+export function errorDetail(step: string, error: unknown): string {
+  const e = error as { name?: string; message?: string; status?: number; statusCode?: string | number; context?: { status?: number } };
+  const status = e?.status ?? e?.statusCode ?? e?.context?.status;
+  const msg = error instanceof Error || e?.message ? `${e.name && e.name !== 'Error' ? `${e.name}: ` : ''}${e.message}` : String(error);
+  return `${step}: ${msg}${status ? ` (${status})` : ''}`.slice(0, 200);
+}
