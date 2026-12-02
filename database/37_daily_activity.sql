@@ -81,7 +81,14 @@ declare
   active date[];
 begin
   if uid is null then return null; end if;
-  if not exists (select 1 from pg_timezone_names where name = tz) then tz := 'UTC'; end if;
+  -- An unknown zone name falls back to UTC. AT TIME ZONE checks it against the
+  -- in-memory zone cache; pg_timezone_names reads every zone file on disk
+  -- (~1s each call, and past the 8s statement timeout on a busy Nano).
+  begin
+    perform now() at time zone tz;
+  exception when others then
+    tz := 'UTC';
+  end;
   today := (now() at time zone tz)::date;
   since := p_from::timestamp at time zone tz;   -- local midnight starting p_from
 
