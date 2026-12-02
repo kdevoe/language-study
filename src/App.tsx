@@ -107,29 +107,15 @@ function App() {
     return () => clearTimeout(t);
   }, [actionError]);
 
-  const handleProcessArticle = useCallback(async (article: NewsArticle): Promise<NewsArticle | null> => {
-    // null return = a no-op guard (already cached or a tap while a prior run for
-    // this same article is still in flight), NOT a failure. Real failures throw,
-    // so the caller can classify them and show accurate copy. We deliberately do
-    // NOT remember failures: the only caller is an explicit user tap (the client
-    // JIT pre-processor is retired), so a re-tap should always retry — a single
-    // transient blip must never permanently brick a card for the session.
-    if (!article.id || articlesCache[article.id] || (processingArticles || []).includes(article.id)) return null;
-
-    setProcessing(article.id, true);
+  // Rewrites an article the server hasn't processed yet. Real failures throw, so
+  // the caller can classify them and show accurate copy. Failures aren't
+  // remembered: the only caller is an explicit tap, and a re-tap should retry.
+  const handleProcessArticle = useCallback(async (article: NewsArticle, userId: string): Promise<NewsArticle> => {
     try {
       const snippet = article.blocks[0].content?.[0]?.text || '';
-      let userId: string;
-      if (DEV_MODE) {
-        userId = 'dev-user';
-      } else {
-        const { data: { session } } = await supabase.auth.getSession();
-        if (!session?.user) throw new Error('No user');
-        userId = session.user.id;
-      }
       const processedBlocks = await requestArticleProcessing(
         userId,
-        article.id,
+        article.id!,
         article.title,
         snippet,
         article.sources,
@@ -137,15 +123,13 @@ function App() {
         { topic: article.topic, category: article.category },
       );
       const processed = { ...article, blocks: processedBlocks };
-      saveProcessedArticle(article.id, processed);
+      saveProcessedArticle(article.id!, processed);
       return processed;
     } catch (e) {
       console.error('[process] Failed for article:', article.id, article.title, e);
       throw e;
-    } finally {
-      setProcessing(article.id, false);
     }
-  }, [articlesCache, processingArticles, setProcessing, saveProcessedArticle]);
+  }, [saveProcessedArticle]);
 
   const replenishFeedAtBottom = useCallback(async () => {
     if (isReplenishing || isLoadingFeed || isEndOfFeed || isOffline()) return;
@@ -546,6 +530,12 @@ function App() {
       return;
     }
 
+    // A second tap while this article is still loading: the run already under
+    // way opens it (pendingOpenIdRef now points at it), so don't start another.
+    if ((useAppStore.getState().processingArticles || []).includes(article.id)) return;
+    // The card shows its loading state from the tap itself, not after the
+    // session check and the server lookup, which can take a few seconds on iOS.
+    setProcessing(article.id, true);
     try {
       // Not in the local cache. It may have finished processing on the server
       // while the app was closed — pull it down before starting a fresh run.
@@ -568,11 +558,8 @@ function App() {
       }
 
       // Genuinely not processed yet — process on demand, then open the Reader.
-      const processed = await handleProcessArticle(article);
-      // A null (non-throwing) result means a no-op guard fired — most likely a
-      // tap while a prior run for this same article is still in flight. Don't
-      // show an error; the in-flight run will open it.
-      if (processed && pendingOpenIdRef.current === article.id) openReader(processed);
+      const processed = await handleProcessArticle(article, userId);
+      if (pendingOpenIdRef.current === article.id) openReader(processed);
     } catch (e) {
       console.error('[select] Failed to open article:', article.id, e);
       const busy = isServerBusyError(e);
@@ -583,6 +570,8 @@ function App() {
           ? "The server's busy right now — give it a moment and tap again."
           : "Couldn't load this article. Please try again, or pick another."
       );
+    } finally {
+      setProcessing(article.id, false);
     }
   };
 

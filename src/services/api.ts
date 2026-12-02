@@ -842,9 +842,15 @@ export async function requestArticleProcessing(
     snippet,
     sources,
     ...meta,
-  }).then((r) => r.blocks).catch((e) => {
+  }).then((r) => r.blocks).catch(async (e) => {
     callFailed = true;
     if (isDroppedCall(e)) return new Promise<never>(() => {});
+    // Any other error while the server is still writing the article (a gateway
+    // or relay error on a long rewrite) cut the answer, not the work: keep
+    // watching rather than show "couldn't load" for an article about to land.
+    const { data } = await supabase.from('processed_news').select('status')
+      .eq('id', articleId).eq('user_id', userId).maybeSingle();
+    if (data?.status === 'pending') return new Promise<never>(() => {});
     throw e;
   });
   let callDone = false;
