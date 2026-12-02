@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import { rtkKanjiList } from '../data/rtkKanji';
 import { captureError } from './monitoring';
+import { indexedDbStorage, markHydrated } from './persistStorage';
 import { NewsArticle } from './api';
 import { sessionUserId, supabase } from './supabase';
 import { schedule, ratingForReaderEvent, readerEventMayAdvance, seedSrsFromDifficulty, type SrsState, type SrsStatus, type Rating, type AdjustReason } from './srs';
@@ -2038,31 +2039,23 @@ export const useAppStore = create<AppState>()(
       // opens and word lookups while read-only UI (Progress) kept working, worse the
       // longer the session ran. Swallow write failures so a full quota degrades
       // gracefully (stale persisted state) instead of wedging the UI.
-      storage: createJSONStorage(() => ({
-        getItem: (name) => localStorage.getItem(name),
-        setItem: (name, value) => {
-          try {
-            localStorage.setItem(name, value);
-          } catch (e) {
-            // #54 evict-and-retry: a quota overflow used to just stop persisting —
-            // a whole session's grades silently lost on next reload. Truncate the
-            // article-id lists (loss-free; server owns consumed state) and retry
-            // once so the write that matters (wordDatabase) still lands.
-            try {
-              const parsed = JSON.parse(value);
-              const s = parsed?.state;
-              if (s && (Array.isArray(s.readArticleIds) || Array.isArray(s.dismissedArticleIds))) {
-                if (Array.isArray(s.readArticleIds)) s.readArticleIds = capIds(s.readArticleIds, EVICTED_ARTICLE_IDS);
-                if (Array.isArray(s.dismissedArticleIds)) s.dismissedArticleIds = capIds(s.dismissedArticleIds, EVICTED_ARTICLE_IDS);
-                localStorage.setItem(name, JSON.stringify(parsed));
-                console.warn('[store] localStorage quota hit — evicted article-id lists and re-persisted:', e);
-                return;
-              }
-            } catch { /* fall through to the log below */ }
-            captureError(e, { where: 'localStorage-persist', evicted: true });
+      // IndexedDB (persistStorage.ts): the blob outgrew localStorage's quota.
+      storage: createJSONStorage(() => indexedDbStorage((name, value, e) => {
+        // Only where IndexedDB is missing. A quota overflow used to wedge the UI
+        // (#54): truncate the article-id lists (loss-free; the server owns consumed
+        // state) and retry once so the write that matters (wordDatabase) lands.
+        try {
+          const parsed = JSON.parse(value);
+          const s = parsed?.state;
+          if (s && (Array.isArray(s.readArticleIds) || Array.isArray(s.dismissedArticleIds))) {
+            if (Array.isArray(s.readArticleIds)) s.readArticleIds = capIds(s.readArticleIds, EVICTED_ARTICLE_IDS);
+            if (Array.isArray(s.dismissedArticleIds)) s.dismissedArticleIds = capIds(s.dismissedArticleIds, EVICTED_ARTICLE_IDS);
+            localStorage.setItem(name, JSON.stringify(parsed));
+            console.warn('[store] localStorage quota hit — evicted article-id lists and re-persisted:', e);
+            return;
           }
-        },
-        removeItem: (name) => localStorage.removeItem(name),
+        } catch { /* fall through to the log below */ }
+        captureError(e, { where: 'localStorage-persist', evicted: true });
       })),
       // Persist only durable, lightweight state. Full processed articles
       // (articlesCache, currentArticle) are large, accumulate with every article
@@ -2246,7 +2239,9 @@ export const useAppStore = create<AppState>()(
         }
         return state;
       },
-      onRehydrateStorage: () => (state) => {
+      onRehydrateStorage: () => (state, error) => {
+        // Saving starts only now, so the defaults never overwrite the saved state.
+        if (!error) markHydrated();
         // Post-hydration cleanup.
         // `processingArticles` tracks in-flight, in-memory processing calls that
         // cannot survive a reload — any entry present at hydration time is stale
