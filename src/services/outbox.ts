@@ -17,6 +17,9 @@
 //
 // Flushed on launch before the progress sync pulls (App.tsx), on 'online', when
 // the app comes back to the foreground, and every minute while ops are waiting.
+// A write the server keeps failing (5xx, 429) waits longer between tries and is
+// dropped only after a day of failures: five tries in five minutes lost 19 kanji
+// grades while the server was overloaded for a few hours (2026-12-02).
 
 import { supabase } from './supabase';
 import { isOffline } from './connectivity';
@@ -30,10 +33,15 @@ export type Op = (
   | { t: 'update'; table: string; patch: Row; match: Record<string, string | number> }
   | { t: 'rpc'; fn: string; args: Row }
   | { t: 'call'; name: string; args: unknown[] }
-) & { key?: string; tries?: number };
+) & { key?: string; tries?: number; failedAt?: number; retryAt?: number };
 
-/** Server-side failures (5xx, 429) an op gets before it's dropped, so one bad op can't hold the queue for good. Network and auth (401) failures don't count. */
-const MAX_TRIES = 5;
+/**
+ * How long server-side failures (5xx, 429) may go on before an op is dropped, so
+ * one bad op can't hold the queue for good. Network and auth (401) failures don't
+ * count. Between tries the op waits 1, 2, 4, 8, then 10 minutes.
+ */
+const GIVE_UP_MS = 24 * 60 * 60_000;
+const retryDelay = (tries: number) => Math.min(10 * 60_000, 60_000 * 2 ** (tries - 1));
 
 /** A result shaped like supabase-js's: the HTTP status says whether to retry. */
 export interface SendResult { error: { message: string } | null; status: number; data?: unknown }
@@ -138,6 +146,7 @@ export function flushOutbox(): Promise<void> {
         if (isOffline()) return;
         const next = await peek();
         if (!next) return;
+        if (next.op.retryAt && Date.now() < next.op.retryAt) return;
         const res = await run(next.op);
         if (res.error && isRetryable(res.status)) {
           // No connection, or signed out / a token that can't refresh yet: keep it
@@ -145,9 +154,14 @@ export function flushOutbox(): Promise<void> {
           // made while a device's login had lapsed (an iPad's kanji grades, 2026-12):
           // shown as done on that device, never seen anywhere else.
           if (res.status === 0 || res.status === 401) return;
+          const now = Date.now();
           const tries = (next.op.tries ?? 0) + 1;
-          if (tries < MAX_TRIES) { await replace(next.id, { ...next.op, tries }); return; }
-          console.warn(`[outbox] dropped a write after ${tries} server failures (${next.op.t}):`, res.error.message);
+          const failedAt = next.op.failedAt ?? now;
+          if (now - failedAt < GIVE_UP_MS) {
+            await replace(next.id, { ...next.op, tries, failedAt, retryAt: now + retryDelay(tries) });
+            return;
+          }
+          console.warn(`[outbox] dropped a write after a day of server failures (${tries} tries, ${next.op.t}):`, res.error.message);
         } else if (res.error) {
           console.warn(`[outbox] dropped a write the server refused (${next.op.t}):`, res.error.message);
         }
