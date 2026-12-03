@@ -416,18 +416,23 @@ function App() {
       }
       // Sync first (hydrates remote progress + the new-words/day preference), then run
       // the daily intake promotion (#68) so it sees the up-to-date queue + cap.
-      // Then the kanji deck: pull its rows and add today's new kanji. It runs after the
-      // SRS sync because that sync's preference pull sets rtkLevel, and the deck's
-      // level has to win.
+      // The kanji deck's pull runs alongside, not after: a deck opened in the first
+      // seconds was built from this device's copy and re-asked kanji another device
+      // had graded (Dec 2). Today's new kanji still wait for the SRS sync, because its
+      // preference pull sets rtkLevel and introduceDaily puts the deck's level back.
       const uid = session.user.id;
       // Writes queued offline go up first, so the sync's pull can't overwrite them.
-      flushOutbox()
+      const flushed = flushOutbox();
+      const kanjiPulled = flushed
+        .then(() => useKanjiStore.getState().sync(uid))
+        .catch((e) => console.warn('[app] kanji sync failed:', e));
+      flushed
         .then(() => useAppStore.getState().syncSrsWithSupabase(uid))
         .then(() => useAppStore.getState().promoteIntakeQueue(Date.now()))
         .catch((e) => console.warn('[app] SRS sync / intake promotion failed:', e))
-        .then(() => useKanjiStore.getState().sync(uid))
+        .then(() => kanjiPulled)
         .then(() => useKanjiStore.getState().introduceDaily(uid, Date.now()))
-        .catch((e) => console.warn('[app] kanji sync failed:', e))
+        .catch((e) => console.warn('[app] kanji intro failed:', e))
         // Grammar cards ハルカ wrote from the weekly recap; they join the 単語 session.
         .then(() => useGrammarStore.getState().sync(uid))
         .catch((e) => console.warn('[app] grammar sync failed:', e))
@@ -466,14 +471,21 @@ function App() {
       if (!hiddenAt || now - hiddenAt < RESYNC_AWAY_MS || now - lastSync < RESYNC_AWAY_MS) return;
       hiddenAt = 0;
       lastSync = now;
-      flushOutbox()
-        .then(() => useAppStore.getState().syncSrsWithSupabase(uid))
-        .catch((e) => console.warn('[app] resume SRS sync failed:', e))
+      // The three pulls run side by side, so an open deck sees the other device's
+      // grades within one request rather than after the slowest one.
+      const flushed = flushOutbox();
+      const kanjiPulled = flushed
         .then(() => useKanjiStore.getState().sync(uid))
-        .then(() => useKanjiStore.getState().introduceDaily(uid, Date.now()))
-        .catch((e) => console.warn('[app] resume kanji sync failed:', e))
+        .catch((e) => console.warn('[app] resume kanji sync failed:', e));
+      flushed
         .then(() => useGrammarStore.getState().sync(uid))
         .catch((e) => console.warn('[app] resume grammar sync failed:', e));
+      flushed
+        .then(() => useAppStore.getState().syncSrsWithSupabase(uid))
+        .catch((e) => console.warn('[app] resume SRS sync failed:', e))
+        .then(() => kanjiPulled)
+        .then(() => useKanjiStore.getState().introduceDaily(uid, Date.now()))
+        .catch((e) => console.warn('[app] resume kanji intro failed:', e));
     };
     document.addEventListener('visibilitychange', onVisibility);
     return () => document.removeEventListener('visibilitychange', onVisibility);

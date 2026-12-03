@@ -71,6 +71,8 @@ export const useKanjiStore = create<KanjiState>()(
         const progress = get().progress;
         const rows = Object.values(progress);
         if (rows.length === 0) return; // no deck yet (nothing imported)
+        // Runs after the SRS sync, whose preference pull may have reset rtkLevel.
+        syncRtkLevel(progress);
         const picks = kanjiToIntroduce(rows, rtkKanjiList, get().newKanjiPerDay, now);
         if (picks.length === 0) return;
         const added = picks
