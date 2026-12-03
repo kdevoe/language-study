@@ -75,12 +75,13 @@ export function KanjiFlashcards({
 
   // The app-open sync and the daily drip can land after mount (the session stays
   // mounted once opened): anything newly due that isn't in this run yet joins the
-  // part still ahead, today's new kanji spread through it (mergeArrivals).
+  // part still ahead, today's new kanji spread through it, and kanji another device
+  // has graded since leave it (mergeArrivals).
   const indexRef = useRef(index);
   indexRef.current = index;
   useEffect(() => {
     const fresh = buildKanjiDeck();
-    setCards((cur) => mergeArrivals(cur, indexRef.current, fresh, (c) => c.kanji));
+    setCards((cur) => mergeArrivals(cur, indexRef.current, fresh, (c) => c.kanji, { dropStale: true }));
   }, [progress]);
 
   const total = cards.length;

@@ -126,15 +126,24 @@ export type SessionCard<T> = T & { repeat?: boolean };
  * new-card drip land late) join the part of the run still ahead: the card on screen
  * and everything before it stay put, new reviews join the end, and new cards are
  * spread through what's left. Cards already in the run (by key) are ignored.
+ *
+ * With `dropStale`, cards still ahead that are no longer in `fresh` leave the run:
+ * the sync brought a review from another device that pushed them out (Dec 2: the
+ * phone re-asked kanji the iPad had graded the night before). Only for decks whose
+ * build is the complete due list; もう一度 repeats always stay.
  */
 export function mergeArrivals<T extends { kind: 'review' | 'new' }>(
   cur: SessionCard<T>[], index: number, fresh: T[], keyOf: (c: T) => string,
+  opts: { dropStale?: boolean } = {},
 ): SessionCard<T>[] {
   const have = new Set(cur.map(keyOf));
   const added = fresh.filter((c) => !have.has(keyOf(c)));
-  if (added.length === 0) return cur;
+  const due = new Set(fresh.map(keyOf));
   const head = cur.slice(0, index + 1);
-  const ahead = [...cur.slice(index + 1), ...added.filter((c) => c.kind === 'review')];
+  let rest = cur.slice(index + 1);
+  if (opts.dropStale) rest = rest.filter((c) => c.repeat || due.has(keyOf(c)));
+  if (added.length === 0 && rest.length === cur.length - head.length) return cur;
+  const ahead = [...rest, ...added.filter((c) => c.kind === 'review')];
   return [...head, ...mixNewCards(ahead, added.filter((c) => c.kind === 'new'))];
 }
 
