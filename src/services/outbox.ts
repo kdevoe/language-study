@@ -32,7 +32,7 @@ export type Op = (
   | { t: 'call'; name: string; args: unknown[] }
 ) & { key?: string; tries?: number };
 
-/** Server-side failures (5xx, 429) an op gets before it's dropped, so one bad op can't hold the queue for good. Network failures don't count. */
+/** Server-side failures (5xx, 429) an op gets before it's dropped, so one bad op can't hold the queue for good. Network and auth (401) failures don't count. */
 const MAX_TRIES = 5;
 
 /** A result shaped like supabase-js's: the HTTP status says whether to retry. */
@@ -140,7 +140,11 @@ export function flushOutbox(): Promise<void> {
         if (!next) return;
         const res = await run(next.op);
         if (res.error && isRetryable(res.status)) {
-          if (res.status === 0) return; // still no connection: keep it, try later
+          // No connection, or signed out / a token that can't refresh yet: keep it
+          // and try later, without spending a try. Counting 401s dropped every write
+          // made while a device's login had lapsed (an iPad's kanji grades, 2026-12):
+          // shown as done on that device, never seen anywhere else.
+          if (res.status === 0 || res.status === 401) return;
           const tries = (next.op.tries ?? 0) + 1;
           if (tries < MAX_TRIES) { await replace(next.id, { ...next.op, tries }); return; }
           console.warn(`[outbox] dropped a write after ${tries} server failures (${next.op.t}):`, res.error.message);
