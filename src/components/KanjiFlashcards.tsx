@@ -75,13 +75,31 @@ export function KanjiFlashcards({
 
   // The app-open sync and the daily drip can land after mount (the session stays
   // mounted once opened): anything newly due that isn't in this run yet joins the
-  // part still ahead, today's new kanji spread through it (mergeArrivals).
+  // part still ahead, today's new kanji spread through it (mergeArrivals). Before
+  // the first card is flipped nothing has been graded, so the run is rebuilt whole,
+  // first card included.
   const indexRef = useRef(index);
   indexRef.current = index;
+  const revealedRef = useRef(revealed);
+  revealedRef.current = revealed;
   useEffect(() => {
     const fresh = buildKanjiDeck();
-    setCards((cur) => mergeArrivals(cur, indexRef.current, fresh, (c) => c.kanji));
+    if (indexRef.current === 0 && !revealedRef.current) setCards(fresh);
+    else setCards((cur) => mergeArrivals(cur, indexRef.current, fresh, (c) => c.kanji));
   }, [progress]);
+
+  // While a pull of other devices' grades is in flight and the run hasn't started,
+  // the first card waits on a skeleton, so it can't be a kanji already graded on
+  // the other device (Dec 2). A slow server gets 3 seconds, then the local deck.
+  const syncing = useKanjiStore((s) => s.syncing);
+  const [waitedOut, setWaitedOut] = useState(false);
+  useEffect(() => {
+    if (!syncing) return;
+    setWaitedOut(false);
+    const t = setTimeout(() => setWaitedOut(true), 3000);
+    return () => clearTimeout(t);
+  }, [syncing]);
+  const holding = syncing && !waitedOut && index === 0 && !revealed;
 
   const total = cards.length;
   const card = cards[index];
@@ -142,6 +160,19 @@ export function KanjiFlashcards({
     boxSizing: 'border-box',
     transition: 'padding-bottom 0.4s cubic-bezier(0.22, 1, 0.36, 1)',
   };
+
+  if (holding) {
+    return (
+      <div style={flowStyle}>
+        <div style={{ marginBottom: '1.5rem', paddingTop: '1.1rem' }}>
+          <div style={{ height: '3px', backgroundColor: 'var(--border-light)', borderRadius: '2px' }} />
+        </div>
+        <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: `1rem 1rem calc(1rem + ${PILE_SPACE})` }}>
+          <div className="skeleton-shimmer" style={{ width: '100%', maxWidth: 'var(--card-max)', aspectRatio: '296 / 470', maxHeight: '62vh', borderRadius: '22px' }} />
+        </div>
+      </div>
+    );
+  }
 
   if (total === 0) {
     return (

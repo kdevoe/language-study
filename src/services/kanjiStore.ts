@@ -25,6 +25,8 @@ interface KanjiState {
   setNewKanjiPerDay: (n: number) => void;
   /** Pull the server rows, merge last-write-wins, push anything newer locally. */
   sync: (userId: string) => Promise<void>;
+  /** A pull is in flight (not persisted): the deck holds its first card until it lands. */
+  syncing: boolean;
   /** Add today's new kanji (once per calendar day, deck must already exist). */
   introduceDaily: (userId: string | null, now: number) => Promise<void>;
   review: (kanji: string, rating: Rating, thinkMs: number | null, now: number) => void;
@@ -46,10 +48,12 @@ export const useKanjiStore = create<KanjiState>()(
     (set, get) => ({
       progress: {},
       newKanjiPerDay: 3,
+      syncing: false,
       setNewKanjiPerDay: (n) => set({ newKanjiPerDay: Math.min(20, Math.max(0, Math.round(n))) }),
 
       sync: async (userId) => {
-        const remote = await fetchKanjiProgress(userId);
+        set({ syncing: true });
+        const remote = await fetchKanjiProgress(userId).finally(() => set({ syncing: false }));
         if (remote == null) return; // offline or table missing: keep local as is
         const local = get().progress;
         const merged: Record<string, KanjiProgress> = {};
