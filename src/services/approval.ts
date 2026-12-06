@@ -27,6 +27,9 @@ export async function checkApproval(userId: string, email: string): Promise<Appr
   return remembered() === userId ? 'approved' : 'not_joined';
 }
 
+/** This device last saw this user approved: the app can open without waiting on the check. */
+export const knownApproved = (userId: string) => remembered() === userId;
+
 export function forgetApproval(): void {
   try { localStorage.removeItem(KEY); } catch { /* storage blocked */ }
 }

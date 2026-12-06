@@ -20,6 +20,12 @@ const DB = 'yugen-state';
 const STORE = 'kv';
 /** A read that never answers (seen on iOS after a suspend) falls back to localStorage rather than holding up launch. */
 const READ_TIMEOUT_MS = 4000;
+/**
+ * …unless localStorage has nothing to fall back to (every install since the
+ * move), when the slow read is the only copy: keep waiting up to this long.
+ * Hydrating from nothing showed onboarding to a signed-in learner.
+ */
+const ONLY_COPY_TIMEOUT_MS = 30_000;
 
 let dbPromise: Promise<IDBDatabase | null> | null = null;
 const db = () => (dbPromise ??= openDb(DB, 1, (d) => { d.createObjectStore(STORE); }));
@@ -34,14 +40,19 @@ function legacy(name: string): string | null {
   try { return localStorage.getItem(name); } catch { return null; }
 }
 
-async function idbGet(name: string): Promise<string | null | undefined> {
-  const d = await db();
-  if (!d) return undefined;
+const within = <T,>(p: Promise<T>, ms: number): Promise<T | 'slow'> =>
+  Promise.race([p, new Promise<'slow'>((r) => setTimeout(() => r('slow'), ms))]);
+
+async function idbGet(d: IDBDatabase, name: string): Promise<string | null | undefined> {
   const read = req(d.transaction(STORE, 'readonly').objectStore(STORE).get(name)) as Promise<string | undefined>;
-  return Promise.race([
-    read.then((v) => v ?? null, () => undefined),
-    new Promise<undefined>((r) => setTimeout(() => r(undefined), READ_TIMEOUT_MS)),
-  ]);
+  return read.then((v) => v ?? null, () => undefined);
+}
+
+/** The saved state, or undefined when IndexedDB didn't answer in time. */
+async function readSaved(name: string, ms: number): Promise<string | null | undefined> {
+  const work = db().then((d) => (d ? idbGet(d, name) : legacy(name)));
+  const got = await within(work.catch(() => undefined), ms);
+  return got === 'slow' ? undefined : got;
 }
 
 /** Writes in order, so a slow write can't land after a newer one. */
@@ -50,11 +61,11 @@ let queue: Promise<void> = Promise.resolve();
 export function indexedDbStorage(onLegacyWriteError: (name: string, value: string, e: unknown) => void): StateStorage {
   return {
     getItem: async (name) => {
-      const d = await Promise.race([db(), new Promise<'slow'>((r) => setTimeout(() => r('slow'), READ_TIMEOUT_MS))]);
-      if (d === 'slow') { readAnswered = false; return legacy(name); }
-      if (!d) return legacy(name); // no IndexedDB here: localStorage as before
-      const saved = await idbGet(name).catch(() => undefined);
-      if (saved !== undefined) return saved ?? legacy(name); // null: nothing in IndexedDB yet, migrate
+      // No IndexedDB here: localStorage as before. null from IndexedDB: nothing
+      // there yet, migrate from localStorage.
+      let saved = await readSaved(name, READ_TIMEOUT_MS);
+      if (saved === undefined && legacy(name) == null) saved = await readSaved(name, ONLY_COPY_TIMEOUT_MS);
+      if (saved !== undefined) return saved ?? legacy(name);
       // IndexedDB is there but didn't answer. Hydrate from what localStorage has,
       // but don't save over IndexedDB's copy from a state that may not be it.
       readAnswered = false;

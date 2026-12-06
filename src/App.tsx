@@ -14,11 +14,10 @@ import { clearCoverCache, type Song } from './services/songs'
 import type { PodcastEpisode } from './services/podcasts'
 import { LandingPage } from './components/LandingPage'
 import { useAppStore } from './services/store'
-import { useKanjiStore, hasKanjiDeck } from './services/kanjiStore'
-import { useGrammarStore } from './services/grammarStore'
+import { hasKanjiDeck } from './services/kanjiStore'
 import { supabase, storedSession, sessionUserId } from './services/supabase'
-import { checkApproval, forgetApproval } from './services/approval'
-import { clearOutbox, flushOutbox } from './services/outbox'
+import { checkApproval, forgetApproval, knownApproved } from './services/approval'
+import { syncAll } from './services/sync'
 import { clearListCaches, readListCache, writeListCache } from './services/listCache'
 import { loadActivity } from './components/ActivityStats'
 import { fetchJlptTotals } from './services/jmdict'
@@ -337,7 +336,15 @@ function App() {
         setSession(session);
 
         if (session?.user?.email) {
-          setApprovalStatus(await checkApproval(session.user.id, session.user.email));
+          // Approved before on this device: open now and re-check in the background.
+          // Waiting on the check held the app at INITIALIZING for minutes while the
+          // server was slow (2026-12-05).
+          if (knownApproved(session.user.id)) {
+            setApprovalStatus('approved');
+            void checkApproval(session.user.id, session.user.email).then(setApprovalStatus);
+          } else {
+            setApprovalStatus(await checkApproval(session.user.id, session.user.email));
+          }
         } else {
           setApprovalStatus(null);
         }
@@ -357,7 +364,9 @@ function App() {
       // INITIAL_SESSION arrives null when an expired token can't be refreshed offline.
       const session = reported ?? (event === 'INITIAL_SESSION' ? storedSession() : null);
       setSession(session);
-      if (event === 'SIGNED_OUT') { clearListCaches(); clearCoverCache(); resetPlaylists(); forgetApproval(); void clearOutbox(); void clearPack(); }
+      // Queued writes stay: they replay only under the account that made them
+      // (outbox.ts), and a sign-out can be involuntary (a refresh that failed).
+      if (event === 'SIGNED_OUT') { clearListCaches(); clearCoverCache(); resetPlaylists(); forgetApproval(); void clearPack(); }
       // IMPORTANT: this callback runs while GoTrue still holds its navigator
       // auth lock. Calling another auth-dependent Supabase fn (rpc, getUser…)
       // inside it would re-enter the lock and deadlock — hanging every later
@@ -399,6 +408,7 @@ function App() {
 
   // One-time init: runs when user is onboarded + authenticated
   const loadedCacheForUser = useRef<string | null>(null);
+  const startedForUser = useRef<string | null>(null);
   useEffect(() => {
     if (isOnboarded && session) {
       // With an RTK kanji deck, the RTK level follows the deck (kanjiStore); the old
@@ -414,28 +424,13 @@ function App() {
         loadedCacheForUser.current = session.user.id;
         loadGlobalCache(session.user.id);
       }
-      // Sync first (hydrates remote progress + the new-words/day preference), then run
-      // the daily intake promotion (#68) so it sees the up-to-date queue + cap.
-      // The kanji deck's pull runs alongside, not after: a deck opened in the first
-      // seconds was built from this device's copy and re-asked kanji another device
-      // had graded (Dec 2). Today's new kanji still wait for the SRS sync, because its
-      // preference pull sets rtkLevel and introduceDaily puts the deck's level back.
+      // Start-up runs once per signed-in user. This effect used to depend on the
+      // session object, which is new on every hourly token refresh, so each
+      // refresh re-ran every pull below on top of whatever else was running.
       const uid = session.user.id;
-      // Writes queued offline go up first, so the sync's pull can't overwrite them.
-      const flushed = flushOutbox();
-      const kanjiPulled = flushed
-        .then(() => useKanjiStore.getState().sync(uid))
-        .catch((e) => console.warn('[app] kanji sync failed:', e));
-      flushed
-        .then(() => useAppStore.getState().syncSrsWithSupabase(uid))
-        .then(() => useAppStore.getState().promoteIntakeQueue(Date.now()))
-        .catch((e) => console.warn('[app] SRS sync / intake promotion failed:', e))
-        .then(() => kanjiPulled)
-        .then(() => useKanjiStore.getState().introduceDaily(uid, Date.now()))
-        .catch((e) => console.warn('[app] kanji intro failed:', e))
-        // Grammar cards ハルカ wrote from the weekly recap; they join the 単語 session.
-        .then(() => useGrammarStore.getState().sync(uid))
-        .catch((e) => console.warn('[app] grammar sync failed:', e))
+      if (startedForUser.current === uid) return;
+      startedForUser.current = uid;
+      syncAll(uid, { promote: true })
         // Warm 進捗 once the start-up syncs are done, so its first open draws at once.
         .then(() => Promise.all([loadActivity('week'), fetchJlptTotals()]))
         .catch((e) => console.warn('[app] progress warm-up failed:', e))
@@ -446,7 +441,8 @@ function App() {
         .then(() => refreshPackIfStale(uid, useAppStore.getState().offlinePack))
         .catch((e) => console.warn('[app] offline pack refresh failed:', e));
     }
-  }, [isOnboarded, session, checkDailyKanji, checkMidnightReset]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the user, not each refreshed session object
+  }, [isOnboarded, session?.user?.id, checkDailyKanji, checkMidnightReset]);
 
   // Separate effect: load feed if empty (no cascade from articles.length changes)
   useEffect(() => {
@@ -471,21 +467,7 @@ function App() {
       if (!hiddenAt || now - hiddenAt < RESYNC_AWAY_MS || now - lastSync < RESYNC_AWAY_MS) return;
       hiddenAt = 0;
       lastSync = now;
-      // The three pulls run side by side, so an open deck sees the other device's
-      // grades within one request rather than after the slowest one.
-      const flushed = flushOutbox();
-      const kanjiPulled = flushed
-        .then(() => useKanjiStore.getState().sync(uid))
-        .catch((e) => console.warn('[app] resume kanji sync failed:', e));
-      flushed
-        .then(() => useGrammarStore.getState().sync(uid))
-        .catch((e) => console.warn('[app] resume grammar sync failed:', e));
-      flushed
-        .then(() => useAppStore.getState().syncSrsWithSupabase(uid))
-        .catch((e) => console.warn('[app] resume SRS sync failed:', e))
-        .then(() => kanjiPulled)
-        .then(() => useKanjiStore.getState().introduceDaily(uid, Date.now()))
-        .catch((e) => console.warn('[app] resume kanji intro failed:', e));
+      void syncAll(uid);
     };
     document.addEventListener('visibilitychange', onVisibility);
     return () => document.removeEventListener('visibilitychange', onVisibility);
@@ -494,7 +476,8 @@ function App() {
   useEffect(() => {
     const handleOnline = () => {
       const uid = session?.user?.id;
-      if (uid) flushOutbox().then(() => useAppStore.getState().syncSrsWithSupabase(uid));
+      // A probe or the browser saying we're back: pull, unless a sync just ran.
+      if (uid) void syncAll(uid, { minGapMs: 60_000 });
     };
     // Back online or back in the app: refresh the offline pack if it's due.
     const refreshPack = () => {

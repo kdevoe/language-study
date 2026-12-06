@@ -9,19 +9,28 @@
 // replayed in order once the connection is back. A failure the server meant (a
 // bad row, a policy) is returned to the caller as before and never queued.
 //
-// Order is kept: while anything is queued, new writes queue behind it, so an
-// old grade can't land after a newer one. Inserts carry a client-made id and
-// replay as insert-or-ignore, so a replay never doubles a log row. An op with a
-// `key` replaces a queued op with the same key (a reading position: only the
-// latest matters).
+// Order is kept per lane: writes to the same table (or the same rpc) replay in
+// the order they were made, and while one is queued, new ones queue behind it,
+// so an old grade can't land after a newer one. Lanes don't wait on each other:
+// one stuck kanji write held every word grade behind it for a whole morning
+// (2026-12-05). Inserts carry a client-made id and replay as insert-or-ignore,
+// so a replay never doubles a log row; they have no lane. An op with a `key`
+// replaces a queued op with the same key (a reading position: only the latest
+// matters). A big upsert is sent in chunks, so no single request is too heavy
+// for a slow server to finish.
 //
 // Flushed on launch before the progress sync pulls (App.tsx), on 'online', when
-// the app comes back to the foreground, and every minute while ops are waiting.
-// A write the server keeps failing (5xx, 429) waits longer between tries and is
-// dropped only after a day of failures: five tries in five minutes lost 19 kanji
-// grades while the server was overloaded for a few hours (2026-12-02).
+// the app comes back to the foreground, when a wait ends, and every minute while
+// ops are waiting. A write the server keeps failing (5xx, 429) waits longer
+// between tries and is dropped only after a day of failures. A network failure
+// or timeout also waits (15s, doubling to 5 minutes) but never counts towards
+// dropping. A 401 first tries to refresh the login.
+//
+// Each op carries the account that made it. Signing out keeps the queue (an
+// involuntary sign-out used to wipe unsent grades); an op is replayed only
+// under its own account, and dropped if another account signs in here.
 
-import { supabase } from './supabase';
+import { storedSession, supabase } from './supabase';
 import { isOffline } from './connectivity';
 import { done, openDb, req } from './idb';
 
@@ -33,15 +42,19 @@ export type Op = (
   | { t: 'update'; table: string; patch: Row; match: Record<string, string | number> }
   | { t: 'rpc'; fn: string; args: Row }
   | { t: 'call'; name: string; args: unknown[] }
-) & { key?: string; tries?: number; failedAt?: number; retryAt?: number };
+) & { key?: string; uid?: string; tries?: number; netTries?: number; failedAt?: number; retryAt?: number };
 
 /**
  * How long server-side failures (5xx, 429) may go on before an op is dropped, so
- * one bad op can't hold the queue for good. Network and auth (401) failures don't
+ * one bad op can't hold its lane for good. Network and auth (401) failures don't
  * count. Between tries the op waits 1, 2, 4, 8, then 10 minutes.
  */
 const GIVE_UP_MS = 24 * 60 * 60_000;
 const retryDelay = (tries: number) => Math.min(10 * 60_000, 60_000 * 2 ** (tries - 1));
+/** After a network failure or timeout: 15s, 30s, … up to 5 minutes. */
+const netDelay = (tries: number) => Math.min(5 * 60_000, 15_000 * 2 ** (tries - 1));
+/** Rows per upsert request. */
+const CHUNK = 200;
 
 /** A result shaped like supabase-js's: the HTTP status says whether to retry. */
 export interface SendResult { error: { message: string } | null; status: number; data?: unknown }
@@ -52,40 +65,73 @@ export function registerReplay<A extends unknown[]>(name: string, fn: (...args: 
   handlers.set(name, fn as unknown as (...args: never[]) => Promise<SendResult>);
 }
 
+/** Told about every op the outbox gives up on (the failure log, phase 4). */
+let dropListener: ((op: Op, reason: string) => void) | null = null;
+export function onDrop(fn: (op: Op, reason: string) => void): void { dropListener = fn; }
 
 /** The network or a passing state failed, not the request: try again later. */
 export const isRetryable = (status: number) => status === 0 || status === 401 || status === 408 || status === 429 || status >= 500;
+
+/** Ops in the same lane replay in order; null: independent of everything else. */
+function laneOf(op: Op): string | null {
+  switch (op.t) {
+    case 'insert': return null;
+    case 'upsert':
+    case 'update': return `t:${op.table}`;
+    case 'rpc': return `rpc:${op.fn}`;
+    case 'call': return `call:${op.name}`;
+  }
+}
+
+const currentUid = () => storedSession()?.user.id ?? null;
 
 let dbPromise: Promise<IDBDatabase | null> | null = null;
 const db = () => (dbPromise ??= openDb('yugen-outbox', 1, (d) => d.createObjectStore('ops', { autoIncrement: true })));
 
 // Fallback when IndexedDB is unavailable: kept for this session only.
-const memory: Op[] = [];
-let queued = 0; // ops waiting (IndexedDB or memory), so new writes keep their place behind them
+let memSeq = 0;
+const memory: { id: number; op: Op }[] = [];
+/** Ops waiting, per lane (IndexedDB or memory), so new writes keep their place behind them. */
+let lanes = new Map<string | null, number>();
+let queued = 0;
 
-async function enqueue(op: Op): Promise<void> {
+async function all(): Promise<{ id: IDBValidKey; op: Op }[]> {
   const d = await db();
-  if (!d) {
-    if (op.key) memory.splice(0, memory.length, ...memory.filter((o) => o.key !== op.key));
-    memory.push(op);
-    queued = memory.length;
-    return;
-  }
-  const tx = d.transaction('ops', 'readwrite');
-  const store = tx.objectStore('ops');
-  if (op.key) {
-    const [keys, ops] = await Promise.all([req(store.getAllKeys()), req(store.getAll())]);
-    (ops as Op[]).forEach((o, i) => { if (o.key === op.key) store.delete(keys[i]); });
-  }
-  store.add(op);
-  await done(tx);
-  queued = await count();
+  if (!d) return memory.slice();
+  const store = d.transaction('ops').objectStore('ops');
+  const [keys, ops] = await Promise.all([req(store.getAllKeys()), req(store.getAll())]);
+  return (ops as Op[]).map((op, i) => ({ id: keys[i], op }));
 }
 
-async function count(): Promise<number> {
+async function recount(): Promise<void> {
+  try {
+    const ops = await all();
+    const next = new Map<string | null, number>();
+    for (const { op } of ops) next.set(laneOf(op), (next.get(laneOf(op)) ?? 0) + 1);
+    lanes = next;
+    queued = ops.length;
+  } catch {
+    /* unreadable: keep the last counts */
+  }
+}
+
+async function enqueue(op: Op): Promise<void> {
+  op = { ...op, uid: op.uid ?? currentUid() ?? undefined };
   const d = await db();
-  if (!d) return memory.length;
-  try { return await req(d.transaction('ops').objectStore('ops').count()); } catch { return 0; }
+  if (!d) {
+    if (op.key) memory.splice(0, memory.length, ...memory.filter((m) => m.op.key !== op.key));
+    memory.push({ id: ++memSeq, op });
+  } else {
+    const tx = d.transaction('ops', 'readwrite');
+    const store = tx.objectStore('ops');
+    if (op.key) {
+      const [keys, ops] = await Promise.all([req(store.getAllKeys()), req(store.getAll())]);
+      (ops as Op[]).forEach((o, i) => { if (o.key === op.key) store.delete(keys[i]); });
+    }
+    store.add(op);
+    await done(tx);
+  }
+  await recount();
 }
 
 async function run(op: Op): Promise<SendResult> {
@@ -114,6 +160,14 @@ async function run(op: Op): Promise<SendResult> {
   }
 }
 
+/** A big upsert as several, each small enough to finish on a slow server. */
+function chunked(op: Op): Op[] {
+  if (op.t !== 'upsert' || !Array.isArray(op.rows) || op.rows.length <= CHUNK) return [op];
+  const out: Op[] = [];
+  for (let i = 0; i < op.rows.length; i += CHUNK) out.push({ ...op, rows: op.rows.slice(i, i + CHUNK) });
+  return out;
+}
+
 /**
  * Write now, or queue the write if it can't reach the server. Resolves with an
  * error only when the server refused it (the caller logs it as before), and
@@ -121,72 +175,150 @@ async function run(op: Op): Promise<SendResult> {
  */
 export async function send(op: Op): Promise<{ error: { message: string } | null; data?: unknown }> {
   if (op.t === 'insert' && op.row.id == null) op = { ...op, row: { ...op.row, id: crypto.randomUUID() } };
-  if (isOffline() || queued > 0) {
-    await enqueue(op).catch((e) => console.warn('[outbox] could not queue a write:', e));
-    if (!isOffline()) void flushOutbox();
-    return { error: null };
+  const parts = chunked(op);
+  let refused: { message: string } | null = null;
+  let data: unknown;
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    const lane = laneOf(part);
+    if (isOffline() || (lane !== null && (lanes.get(lane) ?? 0) > 0)) {
+      // Everything from here on queues, in order.
+      for (const rest of parts.slice(i)) await enqueue(rest).catch((e) => console.warn('[outbox] could not queue a write:', e));
+      if (!isOffline()) void flushOutbox();
+      return { error: refused };
+    }
+    const res = await run(part);
+    if (!res.error) { data = res.data; continue; }
+    if (isRetryable(res.status)) {
+      // The failed part waits as if a flush had tried it; the rest queue behind it.
+      const now = Date.now();
+      const wait = res.status === 0 || res.status === 401 ? netDelay(1) : retryDelay(1);
+      const failed: Op = res.status === 0 || res.status === 401
+        ? { ...part, netTries: 1, retryAt: now + wait }
+        : { ...part, tries: 1, failedAt: now, retryAt: now + wait };
+      for (const rest of [failed, ...parts.slice(i + 1)]) await enqueue(rest).catch((e) => console.warn('[outbox] could not queue a write:', e));
+      scheduleFlush(wait);
+      return { error: refused };
+    }
+    refused = res.error;
   }
-  const res = await run(op);
-  if (!res.error) return { error: null, data: res.data };
-  if (isRetryable(res.status)) {
-    await enqueue(op).catch((e) => console.warn('[outbox] could not queue a write:', e));
-    return { error: null };
-  }
-  return { error: res.error };
+  return { error: refused, data };
 }
 
 let flushing: Promise<void> | null = null;
+let timer: ReturnType<typeof setTimeout> | null = null;
+let timerAt = 0;
 
-/** Replay queued writes in order. Stops at the first one the network refuses; safe to call any time. */
+/** Flush again when the earliest wait ends (an earlier wake-up wins). */
+function scheduleFlush(inMs: number) {
+  if (typeof window === 'undefined') return;
+  const at = Date.now() + Math.max(1000, inMs);
+  if (timer && timerAt <= at) return;
+  if (timer) clearTimeout(timer);
+  timerAt = at;
+  timer = setTimeout(() => { timer = null; void flushOutbox(); }, at - Date.now());
+}
+
+let refreshing: Promise<boolean> | null = null;
+/** One login refresh at a time; true when it gave a working session. */
+function refreshLogin(): Promise<boolean> {
+  return (refreshing ??= supabase.auth.refreshSession()
+    .then(({ data, error }) => !error && !!data.session)
+    .catch(() => false)
+    .finally(() => { refreshing = null; }));
+}
+
+/** Replay queued writes, each lane in order. Safe to call any time. */
 export function flushOutbox(): Promise<void> {
   if (flushing) return flushing;
   flushing = (async () => {
+    let nextWake = Infinity;
     try {
-      for (;;) {
-        if (isOffline()) return;
-        const next = await peek();
-        if (!next) return;
-        if (next.op.retryAt && Date.now() < next.op.retryAt) return;
-        const res = await run(next.op);
-        if (res.error && isRetryable(res.status)) {
-          // No connection, or signed out / a token that can't refresh yet: keep it
-          // and try later, without spending a try. Counting 401s dropped every write
-          // made while a device's login had lapsed (an iPad's kanji grades, 2026-12):
-          // shown as done on that device, never seen anywhere else.
-          if (res.status === 0 || res.status === 401) return;
+      const uid = currentUid();
+      if (!uid) return; // signed out: keep everything for when this account is back
+      const blocked = new Set<string>();
+      let triedRefresh = false;
+      // New writes can land while this runs; pass again until a pass finds nothing to do.
+      for (let pass = 0; pass < 5; pass++) {
+        let progressed = false;
+        for (const { id, op } of await all()) {
+          if (isOffline()) return;
+          const lane = laneOf(op);
+          if (lane !== null && blocked.has(lane)) continue;
+          if (op.uid && op.uid !== uid) {
+            // Made under another account on this device: never replay it under this one.
+            await remove(id);
+            continue;
+          }
+          if (op.retryAt && Date.now() < op.retryAt) {
+            nextWake = Math.min(nextWake, op.retryAt);
+            if (lane !== null) blocked.add(lane);
+            continue;
+          }
+          let res = await run(op);
+          if (res.error && res.status === 401 && !triedRefresh) {
+            triedRefresh = true;
+            if (await refreshLogin()) res = await run(op);
+          }
+          if (!res.error) {
+            await remove(id);
+            progressed = true;
+            continue;
+          }
           const now = Date.now();
-          const tries = (next.op.tries ?? 0) + 1;
-          const failedAt = next.op.failedAt ?? now;
-          if (now - failedAt < GIVE_UP_MS) {
-            await replace(next.id, { ...next.op, tries, failedAt, retryAt: now + retryDelay(tries) });
+          if (res.status === 0 || res.status === 401) {
+            // No connection, the request timed out, or a login that can't refresh
+            // yet: wait and try again, without spending a try. Counting 401s dropped
+            // every write made while a device's login had lapsed (an iPad's kanji
+            // grades, 2026-12). The same failure would hit every lane, so stop here.
+            const netTries = (op.netTries ?? 0) + 1;
+            const retryAt = now + netDelay(netTries);
+            await replace(id, { ...op, netTries, retryAt });
+            nextWake = Math.min(nextWake, retryAt);
             return;
           }
-          console.warn(`[outbox] dropped a write after a day of server failures (${tries} tries, ${next.op.t}):`, res.error.message);
-        } else if (res.error) {
-          console.warn(`[outbox] dropped a write the server refused (${next.op.t}):`, res.error.message);
+          if (isRetryable(res.status)) {
+            const tries = (op.tries ?? 0) + 1;
+            const failedAt = op.failedAt ?? now;
+            if (now - failedAt < GIVE_UP_MS) {
+              const retryAt = now + retryDelay(tries);
+              await replace(id, { ...op, tries, failedAt, retryAt });
+              nextWake = Math.min(nextWake, retryAt);
+              if (lane !== null) blocked.add(lane);
+              continue;
+            }
+            drop(op, `gave up after a day of server failures (${tries} tries): ${res.error.message}`);
+          } else {
+            drop(op, `refused (${res.status}): ${res.error.message}`);
+          }
+          await remove(id);
+          progressed = true;
         }
-        await remove(next.id);
+        if (!progressed) break;
       }
     } catch (e) {
       console.warn('[outbox] flush failed:', e);
     } finally {
-      queued = await count();
+      await recount();
       flushing = null;
+      if (nextWake < Infinity) scheduleFlush(nextWake - Date.now());
     }
   })();
   return flushing;
 }
 
-async function peek(): Promise<{ id: IDBValidKey; op: Op } | null> {
-  const d = await db();
-  if (!d) return memory.length ? { id: 0, op: memory[0] } : null;
-  const cursor = await req(d.transaction('ops').objectStore('ops').openCursor());
-  return cursor ? { id: cursor.key, op: cursor.value as Op } : null;
+function drop(op: Op, reason: string) {
+  console.warn(`[outbox] dropped a write (${op.t} ${laneOf(op) ?? ('table' in op ? op.table : '')}): ${reason}`);
+  try { dropListener?.(op, reason); } catch { /* the log is best-effort */ }
 }
 
 async function replace(id: IDBValidKey, op: Op): Promise<void> {
   const d = await db();
-  if (!d) { memory[0] = op; return; }
+  if (!d) {
+    const m = memory.find((x) => x.id === id);
+    if (m) m.op = op;
+    return;
+  }
   const tx = d.transaction('ops', 'readwrite');
   tx.objectStore('ops').put(op, id);
   await done(tx);
@@ -194,25 +326,24 @@ async function replace(id: IDBValidKey, op: Op): Promise<void> {
 
 async function remove(id: IDBValidKey): Promise<void> {
   const d = await db();
-  if (!d) { memory.shift(); return; }
+  if (!d) {
+    const i = memory.findIndex((x) => x.id === id);
+    if (i >= 0) memory.splice(i, 1);
+    return;
+  }
   const tx = d.transaction('ops', 'readwrite');
   tx.objectStore('ops').delete(id);
   await done(tx);
 }
 
-/** Sign-out: queued writes belong to that account and must not replay under another. */
-export async function clearOutbox(): Promise<void> {
-  memory.length = 0;
-  queued = 0;
-  const d = await db();
-  if (!d) return;
-  const tx = d.transaction('ops', 'readwrite');
-  tx.objectStore('ops').clear();
-  await done(tx).catch(() => {});
+/** How many writes are waiting (for checks and tests). */
+export async function pendingWrites(): Promise<number> {
+  await recount();
+  return queued;
 }
 
-/** How many writes are waiting (for checks and tests). */
-export const pendingWrites = count;
+/** Whether writes to this table are still waiting to reach the server. */
+export const hasPending = (table: string) => (lanes.get(`t:${table}`) ?? 0) > 0;
 
 if (typeof window !== 'undefined') {
   window.addEventListener('online', () => { void flushOutbox(); });
@@ -221,5 +352,5 @@ if (typeof window !== 'undefined') {
   });
   window.setInterval(() => { if (queued > 0) void flushOutbox(); }, 60_000);
   // Ops left from an earlier session keep their place ahead of new writes.
-  void count().then((n) => { queued = n; });
+  void recount();
 }
