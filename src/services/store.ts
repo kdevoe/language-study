@@ -347,9 +347,10 @@ interface AppState {
   mergeWordRecords: (fromKey: string, toKey: string) => void;
   checkDailyKanji: () => void;
   promoteIntakeQueue: (now: number, opts?: { topUp?: boolean }) => Promise<void>;
-  syncSrsWithSupabase: (userId: string) => Promise<void>;
+  /** Resolves with what the pull read: a full pull or only the rows changed since the last. */
+  syncSrsWithSupabase: (userId: string) => Promise<WordPull>;
   /** One pull and merge; use syncSrsWithSupabase, which runs one at a time. */
-  syncSrsOnce: (userId: string) => Promise<void>;
+  syncSrsOnce: (userId: string) => Promise<WordPull>;
   backfillWordProgress: () => Promise<void>;
 }
 
@@ -384,8 +385,15 @@ function bumpReviewDay(byDay: Record<string, number>, dayKey: string): Record<st
   return next;
 }
 
+export interface WordPull { full: boolean; rows: number }
+
 /** The word-progress sync in flight, shared by everyone who asks for one meanwhile. */
-let srsSync: { userId: string; run: Promise<void> } | null = null;
+let srsSync: { userId: string; run: Promise<WordPull>; at: number } | null = null;
+/**
+ * A run older than this is no longer shared: one that never settles (a request
+ * iOS left hanging) would otherwise hand every later caller the same stuck promise.
+ */
+const SRS_SYNC_STALE_MS = 11 * 60_000; // just over sync.ts's WORDS_STALE_MS
 
 export const useAppStore = create<AppState>()(
   persist(
@@ -1352,9 +1360,9 @@ export const useAppStore = create<AppState>()(
         // One pull at a time: start-up, a token refresh, coming back to the app
         // and an 'online' event could each start one, and overlapping runs
         // interleaved their merges and reconcile pushes on a server already slow.
-        if (srsSync?.userId === userId) return srsSync.run;
+        if (srsSync?.userId === userId && Date.now() - srsSync.at < SRS_SYNC_STALE_MS) return srsSync.run;
         const run = get().syncSrsOnce(userId).finally(() => { if (srsSync?.run === run) srsSync = null; });
-        srsSync = { userId, run };
+        srsSync = { userId, run, at: Date.now() };
         return run;
       },
 
@@ -1664,9 +1672,10 @@ export const useAppStore = create<AppState>()(
           /[぀-ゟ゠-ヿ一-鿿㐀-䶿々]/.test(key) && !(key.length === 1 && /[぀-ゟ゠-ヿ]/.test(key));
         // Only a full pull knows what's missing on the server; a partial one has
         // just the rows that changed.
+        const stats: WordPull = { full, rows: Object.keys(remoteProgress).length };
         if (!full) {
           set({ progressCursor: { userId, ts: Math.max(cursor!.ts, pulled.cursor ?? 0), fullAt: cursor!.fullAt } });
-          return;
+          return stats;
         }
         const toPush = Object.entries(get().wordDatabase)
           .filter(([key, w]) => {
@@ -1710,6 +1719,7 @@ export const useAppStore = create<AppState>()(
             .catch((e) => console.warn('[store] schedule re-push failed:', e));
         }
         set({ progressCursor: { userId, ts: pulled.cursor ?? cursor?.ts ?? 0, fullAt: Date.now() } });
+        return stats;
       },
 
       // Backfill degraded cached words:

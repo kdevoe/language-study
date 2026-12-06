@@ -26,6 +26,8 @@ const READ_TIMEOUT_MS = 4000;
  * Hydrating from nothing showed onboarding to a signed-in learner.
  */
 const ONLY_COPY_TIMEOUT_MS = 30_000;
+/** A save that takes longer than this is given up (see setItem). */
+const WRITE_TIMEOUT_MS = 15_000;
 
 let dbPromise: Promise<IDBDatabase | null> | null = null;
 const db = () => (dbPromise ??= openDb(DB, 1, (d) => { d.createObjectStore(STORE); }));
@@ -57,6 +59,10 @@ async function readSaved(name: string, ms: number): Promise<string | null | unde
 
 /** Writes in order, so a slow write can't land after a newer one. */
 let queue: Promise<void> = Promise.resolve();
+/** Resolves once the saves queued so far are done (or given up). */
+export const savesDone = (): Promise<void> => queue;
+/** The newest state per key not yet handed to a save. */
+const unsaved = new Map<string, string>();
 
 export function indexedDbStorage(onLegacyWriteError: (name: string, value: string, e: unknown) => void): StateStorage {
   return {
@@ -73,13 +79,26 @@ export function indexedDbStorage(onLegacyWriteError: (name: string, value: strin
     },
     setItem: (name, value) => {
       if (!hydrated || !readAnswered) return;
+      // Only the newest state needs saving: a save still waiting picks it up, so
+      // a slow IndexedDB doesn't pile up a copy of the whole state per change.
+      const waiting = unsaved.has(name);
+      unsaved.set(name, value);
+      if (waiting) return queue;
       queue = queue.then(async () => {
-        const d = await db();
+        const next = unsaved.get(name);
+        unsaved.delete(name);
+        if (next === undefined) return;
+        value = next;
+        const d = await within(db(), WRITE_TIMEOUT_MS);
+        if (d === 'slow') { dbPromise = null; return; }
         if (d) {
           try {
             const tx = d.transaction(STORE, 'readwrite');
             tx.objectStore(STORE).put(value, name);
-            await done(tx);
+            // A write that never answers (iOS can leave the connection dead after
+            // a suspend) held this queue, and every later save, for the session.
+            // Drop the connection; the next state change saves the whole state again.
+            if (await within(done(tx), WRITE_TIMEOUT_MS) === 'slow') { dbPromise = null; return; }
             try { localStorage.removeItem(name); } catch { /* blocked: harmless */ }
             return;
           } catch { /* fall through to localStorage */ }

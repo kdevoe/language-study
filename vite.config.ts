@@ -4,6 +4,11 @@ import { VitePWA } from 'vite-plugin-pwa'
 
 // https://vite.dev/config/
 export default defineConfig({
+  // Which build a device runs, for the sync reports (services/failures.ts): an
+  // installed PWA keeps its old build until the update is taken.
+  define: {
+    __BUILD__: JSON.stringify((process.env.VERCEL_GIT_COMMIT_SHA ?? 'dev').slice(0, 7)),
+  },
   plugins: [
     react(),
     // Minimal service worker (path-forward §0.5). Installed-PWA users repeatedly

@@ -87,12 +87,33 @@ function laneOf(op: Op): string | null {
 
 const currentUid = () => storedSession()?.user.id ?? null;
 
-let dbPromise: Promise<IDBDatabase | null> | null = null;
-const db = () => (dbPromise ??= openDb('yugen-outbox', 1, (d) => d.createObjectStore('ops', { autoIncrement: true })));
+/**
+ * How long one IndexedDB step may take. iOS can leave a connection that was open
+ * when it suspended the app dead: its requests never succeed or fail. Unbounded,
+ * one such read held the flush, and with it every sync, until the app was killed.
+ * A step that times out drops the connection, so the next one opens a new one.
+ */
+const IDB_MS = 10_000;
 
-// Fallback when IndexedDB is unavailable: kept for this session only.
+let dbPromise: Promise<IDBDatabase | null> | null = null;
+const db = () => (dbPromise ??= openDb('yugen-outbox', 1, (d) => d.createObjectStore('ops', { autoIncrement: true }))
+  .then((d) => {
+    if (d) d.onclose = () => { dbPromise = null; };
+    return d;
+  }));
+
+function bounded<T>(p: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  return Promise.race([
+    p.finally(() => clearTimeout(timer)),
+    new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('IndexedDB did not answer')), IDB_MS); }),
+  ]).catch((e) => { dbPromise = null; throw e; });
+}
+
+// Kept for this session only: when IndexedDB is unavailable, or didn't take a
+// write in time. String ids, so they never collide with IndexedDB's numbers.
 let memSeq = 0;
-const memory: { id: number; op: Op }[] = [];
+const memory: { id: string; op: Op }[] = [];
 /** Ops waiting, per lane (IndexedDB or memory), so new writes keep their place behind them. */
 let lanes = new Map<string | null, number>();
 let queued = 0;
@@ -110,21 +131,47 @@ const release = (lane: string | null) => {
 };
 const laneTaken = (lane: string | null) => lane !== null && ((lanes.get(lane) ?? 0) > 0 || (busy.get(lane) ?? 0) > 0);
 
-async function all(): Promise<{ id: IDBValidKey; op: Op }[]> {
-  const d = await db();
-  if (!d) return memory.slice();
-  const store = d.transaction('ops').objectStore('ops');
-  const [keys, ops] = await Promise.all([req(store.getAllKeys()), req(store.getAll())]);
-  return (ops as Op[]).map((op, i) => ({ id: keys[i], op }));
+/** Lanes with saved (IndexedDB) ops at the last read that could see them. */
+let savedLanes = new Set<string>();
+
+/**
+ * Everything waiting, in replay order, and whether the saved ops are among it.
+ * Memory holds writes queued after IndexedDB stopped answering, and new writes
+ * keep going there until it's empty (enqueue), so a memory op is always newer
+ * than every saved one. While IndexedDB doesn't answer, memory alone (complete:
+ * false); the flush then holds back memory ops in a lane that had saved ops,
+ * which must go first.
+ */
+async function read(): Promise<{ ops: { id: IDBValidKey; op: Op }[]; complete: boolean }> {
+  let saved: { id: IDBValidKey; op: Op }[];
+  try {
+    const d = await bounded(db());
+    if (!d) return { ops: memory.slice(), complete: true };
+    const store = d.transaction('ops').objectStore('ops');
+    const [keys, ops] = await bounded(Promise.all([req(store.getAllKeys()), req(store.getAll())]));
+    saved = (ops as Op[]).map((op, i) => ({ id: keys[i], op }));
+    savedLanes = new Set(saved.map(({ op }) => laneOf(op)).filter((l): l is string => l !== null));
+  } catch (e) {
+    if (memory.length === 0) throw e;
+    return { ops: memory.slice(), complete: false };
+  }
+  return { ops: [...saved, ...memory], complete: true };
 }
 
 async function recount(): Promise<void> {
   try {
-    const ops = await all();
+    const { ops, complete } = await read();
     const next = new Map<string | null, number>();
     for (const { op } of ops) next.set(laneOf(op), (next.get(laneOf(op)) ?? 0) + 1);
-    lanes = next;
-    queued = ops.length;
+    if (complete) {
+      lanes = next;
+      queued = ops.length;
+    } else {
+      // Only memory could be read: the saved ops it can't see still hold their lanes.
+      for (const [lane, n] of lanes) next.set(lane, Math.max(n, next.get(lane) ?? 0));
+      lanes = next;
+      queued = Math.max(queued, ops.length);
+    }
   } catch {
     /* unreadable: keep the last counts */
   }
@@ -132,19 +179,35 @@ async function recount(): Promise<void> {
 
 async function enqueue(op: Op): Promise<void> {
   op = { ...op, uid: op.uid ?? currentUid() ?? undefined };
-  const d = await db();
-  if (!d) {
+  const inMemory = () => {
     if (op.key) memory.splice(0, memory.length, ...memory.filter((m) => m.op.key !== op.key));
-    memory.push({ id: ++memSeq, op });
-  } else {
-    const tx = d.transaction('ops', 'readwrite');
-    const store = tx.objectStore('ops');
-    if (op.key) {
-      const [keys, ops] = await Promise.all([req(store.getAllKeys()), req(store.getAll())]);
-      (ops as Op[]).forEach((o, i) => { if (o.key === op.key) store.delete(keys[i]); });
+    memory.push({ id: `m${++memSeq}`, op });
+  };
+  // Once a write is in memory, later ones follow it there until it has gone out:
+  // one landing in IndexedDB would replay before it, older over newer.
+  if (memory.length > 0) inMemory();
+  else {
+    try {
+      const d = await bounded(db());
+      if (!d) inMemory();
+      else {
+        const tx = d.transaction('ops', 'readwrite');
+        const store = tx.objectStore('ops');
+        if (op.key) {
+          const [keys, ops] = await bounded(Promise.all([req(store.getAllKeys()), req(store.getAll())]));
+          (ops as Op[]).forEach((o, i) => { if (o.key === op.key) store.delete(keys[i]); });
+        }
+        store.add(op);
+        await bounded(done(tx));
+      }
+    } catch (e) {
+      // IndexedDB failed or never answered: keep the write for this session rather
+      // than lose it. Rarely, the timed-out save lands after all and the write goes
+      // out twice: harmless for upserts and the newest-wins tables, a double count
+      // for an additive RPC (bump_daily_activity). Better than a lost grade.
+      console.warn('[outbox] queued in memory:', e);
+      inMemory();
     }
-    store.add(op);
-    await done(tx);
   }
   await recount();
 }
@@ -264,7 +327,12 @@ export function flushOutbox(): Promise<void> {
       // New writes can land while this runs; pass again until a pass finds nothing to do.
       for (let pass = 0; pass < 5; pass++) {
         let progressed = false;
-        for (const { id, op } of await all()) {
+        const { ops: waiting, complete } = await read();
+        if (!complete) {
+          for (const l of savedLanes) blocked.add(l);
+          nextWake = Math.min(nextWake, Date.now() + 30_000); // look again for IndexedDB
+        }
+        for (const { id, op } of waiting) {
           if (isOffline()) return;
           // Read per op: the account can change while a flush runs.
           const uid = currentUid();
@@ -349,6 +417,8 @@ export function flushOutbox(): Promise<void> {
       }
     } catch (e) {
       console.warn('[outbox] flush failed:', e);
+      // Most likely IndexedDB didn't answer (its connection is dropped now): try again soon.
+      nextWake = Math.min(nextWake, Date.now() + 30_000);
     } finally {
       await recount();
       flushing = null;
@@ -364,27 +434,29 @@ function drop(op: Op, reason: string) {
 }
 
 async function replace(id: IDBValidKey, op: Op): Promise<void> {
-  const d = await db();
-  if (!d) {
+  if (typeof id === 'string') {
     const m = memory.find((x) => x.id === id);
     if (m) m.op = op;
     return;
   }
+  const d = await bounded(db());
+  if (!d) return;
   const tx = d.transaction('ops', 'readwrite');
   tx.objectStore('ops').put(op, id);
-  await done(tx);
+  await bounded(done(tx));
 }
 
 async function remove(id: IDBValidKey): Promise<void> {
-  const d = await db();
-  if (!d) {
+  if (typeof id === 'string') {
     const i = memory.findIndex((x) => x.id === id);
     if (i >= 0) memory.splice(i, 1);
     return;
   }
+  const d = await bounded(db());
+  if (!d) return;
   const tx = d.transaction('ops', 'readwrite');
   tx.objectStore('ops').delete(id);
-  await done(tx);
+  await bounded(done(tx));
 }
 
 /** How many writes are waiting (for checks and tests). */
@@ -392,6 +464,9 @@ export async function pendingWrites(): Promise<number> {
   await recount();
   return queued;
 }
+
+/** Writes held only in memory (IndexedDB stopped answering): a reload would lose them. */
+export const writesOnlyInMemory = () => memory.length > 0;
 
 /** Whether writes to this table are still waiting to reach the server. */
 export const hasPending = (table: string) => (lanes.get(`t:${table}`) ?? 0) > 0;
