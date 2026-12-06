@@ -9,6 +9,7 @@ import { flushOutbox } from './outbox';
 import { useAppStore } from './store';
 import { useKanjiStore } from './kanjiStore';
 import { useGrammarStore } from './grammarStore';
+import { reportFailure } from './failures';
 
 let inFlight: { uid: string; run: Promise<boolean> } | null = null;
 let lastDone = 0;
@@ -43,8 +44,10 @@ export function syncAll(uid: string, opts: { promote?: boolean; minGapMs?: numbe
     // graded (Dec 2).
     const kanji = useKanjiStore.getState().sync(uid).catch((e) => console.warn('[sync] kanji failed:', e));
     const grammar = useGrammarStore.getState().sync(uid).catch((e) => console.warn('[sync] grammar failed:', e));
+    const started = Date.now();
     const words = useAppStore.getState().syncSrsWithSupabase(uid).then(() => true, (e) => {
       console.warn('[sync] words failed:', e);
+      reportFailure('sync_failed', { what: 'words', error: String(e).slice(0, 300), ms: Date.now() - started });
       return false;
     });
     const wordsOk = await words;

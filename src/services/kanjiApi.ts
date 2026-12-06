@@ -68,23 +68,39 @@ function toRow(userId: string, p: KanjiProgress) {
  * is never mistaken for an empty deck.
  */
 export async function fetchKanjiProgress(userId: string): Promise<KanjiProgress[] | null> {
+  return (await fetchKanjiProgressSince(userId, null))?.rows ?? null;
+}
+
+/**
+ * Rows changed since `since` (ms of the server's synced_at, database/48; null:
+ * all), with the newest synced_at seen as the next cursor. null on any error.
+ */
+export async function fetchKanjiProgressSince(
+  userId: string, since: number | null,
+): Promise<{ rows: KanjiProgress[]; cursor: number | null } | null> {
   const out: KanjiProgress[] = [];
+  let cursor: number | null = null;
   const PAGE = 1000;
   for (let from = 0; ; from += PAGE) {
-    const { data, error } = await supabase
+    let query = supabase
       .from('user_kanji_progress')
       .select('*')
-      .eq('user_id', userId)
+      .eq('user_id', userId);
+    if (since != null) query = query.gt('synced_at', new Date(since).toISOString());
+    const { data, error } = await query
       .order('heisig_no')
       .range(from, from + PAGE - 1);
     if (error) {
       console.warn('[kanji] fetch failed:', error.message);
       return null;
     }
-    out.push(...(data ?? []).map(fromRow));
+    for (const row of (data ?? []) as (KanjiRow & { synced_at?: string | null })[]) {
+      if (row.synced_at) cursor = Math.max(cursor ?? 0, new Date(row.synced_at).getTime());
+      out.push(fromRow(row));
+    }
     if (!data || data.length < PAGE) break;
   }
-  return out;
+  return { rows: out, cursor };
 }
 
 export async function upsertKanjiProgress(userId: string, rows: KanjiProgress[]): Promise<void> {

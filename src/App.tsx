@@ -18,6 +18,7 @@ import { hasKanjiDeck } from './services/kanjiStore'
 import { supabase, storedSession, sessionUserId } from './services/supabase'
 import { checkApproval, forgetApproval, knownApproved } from './services/approval'
 import { syncAll } from './services/sync'
+import './services/failures'
 import { clearListCaches, readListCache, writeListCache } from './services/listCache'
 import { loadActivity } from './components/ActivityStats'
 import { fetchJlptTotals } from './services/jmdict'
@@ -39,7 +40,9 @@ import { isOffline } from './services/packStore'
 
 const DEV_MODE = import.meta.env.VITE_DEV_MODE === 'true';
 // Away this long (and this long since the last pull): re-sync progress on return.
-const RESYNC_AWAY_MS = 5 * 60_000;
+// A pull brings only what changed since the last one (database/48), so it's
+// cheap: switching from the iPad to the phone a minute later still shows its grades.
+const RESYNC_AWAY_MS = 60_000;
 if (DEV_MODE) console.log('%c🛠 DEV MODE ACTIVE', 'color: #4a5d23; font-weight: bold; font-size: 14px');
 
 function App() {

@@ -215,6 +215,9 @@ export interface WordData {
   // Chosen words lead the intake ranking; 今日 lists ハルカ's with an undo.
   chosenTs?: number | null;
   chosenBy?: 'learner' | 'haruka' | null;
+  // When the grade/schedule/intake last changed, on any device (database/48's
+  // schedule_updated_at). The sync adopts the server's copy only when it's newer.
+  scheduleTs?: number | null;
 }
 
 export type UiLanguage = 'english' | 'adaptive' | 'japanese';
@@ -265,6 +268,8 @@ interface AppState {
   lastFuriganaRealignTs: number | null;
   // Daily throttle for the sync-time JLPT label refresh (server labels win).
   lastJlptLabelRefreshTs: number | null;
+  /** Where the last word pull left off (server synced_at, ms) and when the last full one ran. */
+  progressCursor: { userId: string; ts: number; fullAt: number } | null;
   currentArticle: NewsArticle | null;
   articlesCache: Record<string, NewsArticle>;
   processingArticles: string[];
@@ -412,6 +417,7 @@ export const useAppStore = create<AppState>()(
       lastStudyPacingResetTs: null,
       lastFuriganaRealignTs: null,
       lastJlptLabelRefreshTs: null,
+      progressCursor: null,
       currentArticle: null,
       articlesCache: {},
       processingArticles: [],
@@ -802,6 +808,7 @@ export const useAppStore = create<AppState>()(
 
           const updatedWord: WordData = {
             ...current,
+            scheduleTs: now, // this grade's clock (database/48), set with the grade
             ...(refund ? { promotedTs: null } : {}),
             difficulty,
             mastery,
@@ -821,6 +828,7 @@ export const useAppStore = create<AppState>()(
             if (uid && updatedWord.jmdictEntryId) {
               import('./api').then(m => {
                 m.upsertWordProgressToSupabase(uid, updatedWord.jmdictEntryId!, {
+                  scheduleTs: updatedWord.scheduleTs!, // a grade or schedule change (database/48)
                   mastery: updatedWord.mastery,
                   difficulty,
                   timesSeen: updatedWord.timesSeen,
@@ -915,13 +923,14 @@ export const useAppStore = create<AppState>()(
               };
             }
           }
-          const updatedWord: WordData = { ...base, mastery: level, difficulty, lastAdjustedDay: today, lastAdjustReason: 'manual' };
+          const updatedWord: WordData = { ...base, mastery: level, difficulty, lastAdjustedDay: today, lastAdjustReason: 'manual', scheduleTs: now };
 
           // Sync to Supabase
           currentUserId().then((uid) => {
             if (uid && updatedWord.jmdictEntryId) {
               import('./api').then(m => {
                 m.upsertWordProgressToSupabase(uid, updatedWord.jmdictEntryId!, {
+                  scheduleTs: updatedWord.scheduleTs!, // a grade or schedule change (database/48)
                   mastery: updatedWord.mastery,
                   difficulty,
                   timesSeen: updatedWord.timesSeen,
@@ -1046,7 +1055,7 @@ export const useAppStore = create<AppState>()(
             // (the tap above counts as a sighting, so "never seen" can't mark it).
             updatedWord = { ...seen, chosenTs: now, chosenBy: 'learner' };
           }
-          updatedWord = { ...updatedWord, mastery: level, difficulty, lastAdjustedDay: today, lastAdjustReason: 'manual' };
+          updatedWord = { ...updatedWord, mastery: level, difficulty, lastAdjustedDay: today, lastAdjustReason: 'manual', scheduleTs: now };
 
           // Sync — unlike setWordMastery this always writes intakeStatus: the row
           // usually doesn't exist server-side yet, so 'queued' must land too.
@@ -1054,6 +1063,7 @@ export const useAppStore = create<AppState>()(
             if (!uid) return;
             import('./api').then(m => {
               m.upsertWordProgressToSupabase(uid, key, {
+                scheduleTs: updatedWord.scheduleTs!, // a grade or schedule change (database/48)
                 mastery: updatedWord.mastery,
                 difficulty,
                 timesSeen: updatedWord.timesSeen,
@@ -1143,6 +1153,7 @@ export const useAppStore = create<AppState>()(
           }
           const updatedWord: WordData = {
             ...current,
+            scheduleTs: now, // this grade's clock (database/48), set with the grade
             ...(refund ? { promotedTs: null } : {}),
             difficulty,
             mastery,
@@ -1163,6 +1174,7 @@ export const useAppStore = create<AppState>()(
             if (uid && updatedWord.jmdictEntryId) {
               import('./api').then(m => {
                 m.upsertWordProgressToSupabase(uid, updatedWord.jmdictEntryId!, {
+                  scheduleTs: updatedWord.scheduleTs!, // a grade or schedule change (database/48)
                   mastery: updatedWord.mastery,
                   difficulty,
                   timesSeen: updatedWord.timesSeen,
@@ -1347,7 +1359,7 @@ export const useAppStore = create<AppState>()(
       },
 
       syncSrsOnce: async (userId) => {
-        const { fetchUserWordProgress, fetchUserPreferences } = await import('./api');
+        const { fetchWordProgressSince, fetchUserPreferences } = await import('./api');
         const { hasPending } = await import('./outbox');
 
         // Pull remote preferences and merge into local state. Not while a change
@@ -1396,11 +1408,18 @@ export const useAppStore = create<AppState>()(
           }
         }
 
-        // Pull remote SRS progress (Last Write Wins)
-        const remoteProgress = await fetchUserWordProgress(userId);
+        // Pull only the rows changed since the last pull (database/48's synced_at),
+        // with a full pull once a day and on a device that has never pulled. The
+        // full pull is what finds words missing on the server (the reconcile below).
+        const cursor = get().progressCursor;
+        const full = !cursor || cursor.userId !== userId || Date.now() - cursor.fullAt > 24 * 60 * 60 * 1000;
+        // A little overlap: a row written in a transaction that committed late can
+        // carry a synced_at just before the cursor.
+        const pulled = await fetchWordProgressSince(userId, full ? null : cursor.ts - 2 * 60 * 1000);
         // A failed pull stops the sync here: merging, rehydrating or reconciling
         // against part of the server's rows would treat the rest as missing.
-        if (!remoteProgress) throw new Error('word progress pull failed');
+        if (!pulled) throw new Error('word progress pull failed');
+        const remoteProgress = pulled.rows;
         // JLPT-cleanup tombstones: ignore rows the server-side fix removes or
         // remaps, so an un-migrated server can't re-add them locally (the remap
         // targets arrive through this same sync under their own ids).
@@ -1420,16 +1439,35 @@ export const useAppStore = create<AppState>()(
               : Object.entries(newDatabase).find(([_, data]) => data.jmdictEntryId === wordId)?.[0];
             if (wordKey) {
               const localData = newDatabase[wordKey];
-              if (remoteData.lastSeenTs > localData.lastSeenTs) {
-                newDatabase[wordKey] = { ...localData, ...remoteData };
+              // The grade, schedule and intake follow whichever device changed them
+              // last (the server keeps only a newer change, database/48). Exposure
+              // (times seen, last seen) only grows. It used to be one rule on
+              // lastSeenTs: reading a word on a device that hadn't pulled yet made its
+              // stale schedule "newer" than another device's review, for good.
+              const remoteClock = Math.max(remoteData.scheduleTs ?? 0, remoteData.lastReviewedTs ?? 0);
+              const localClock = Math.max(localData.scheduleTs ?? 0, localData.lastReviewedTs ?? 0);
+              const exposure = remoteData.lastSeenTs > localData.lastSeenTs
+                ? { lastSeenTs: remoteData.lastSeenTs, streak: remoteData.streak }
+                : {};
+              const timesSeen = Math.max(localData.timesSeen ?? 0, remoteData.timesSeen ?? 0);
+              if (remoteClock > localClock) {
+                newDatabase[wordKey] = { ...localData, ...remoteData, ...exposure, timesSeen,
+                  lastSeenTs: Math.max(localData.lastSeenTs ?? 0, remoteData.lastSeenTs ?? 0) };
                 changed = true;
+              } else if (exposure.lastSeenTs != null || timesSeen !== localData.timesSeen) {
+                newDatabase[wordKey] = { ...localData, ...exposure, timesSeen };
+                changed = true;
+              }
+              const merged = newDatabase[wordKey];
+              if (remoteClock > localClock) {
+                // adopted above
               } else if (remoteData.intakeStatus === 'active' && remoteData.promotedTs != null
                 && localData.intakeStatus !== 'active') {
-                // Promoted on the server (the overnight daily-prep pass) without
-                // touching last_seen_at, so the LWW gate above can't see it. Adopt the
-                // promotion; otherwise the on-open pass would promote a second batch.
+                // Promoted on the server (the overnight daily-prep pass, which doesn't
+                // set the clock). Adopt the promotion; otherwise the on-open pass would
+                // promote a second batch.
                 newDatabase[wordKey] = {
-                  ...localData,
+                  ...merged,
                   intakeStatus: 'active',
                   promotedTs: remoteData.promotedTs,
                   difficulty: localData.difficulty ?? remoteData.difficulty,
@@ -1442,14 +1480,14 @@ export const useAppStore = create<AppState>()(
               } else if ((remoteData.chosenTs ?? null) !== (localData.chosenTs ?? null)
                 && (remoteData.chosenTs ?? 0) > (localData.chosenTs ?? 0)) {
                 // Chosen on the server (ハルカ's struggle rule) — adopt the marker.
-                newDatabase[wordKey] = { ...localData, chosenTs: remoteData.chosenTs, chosenBy: remoteData.chosenBy };
+                newDatabase[wordKey] = { ...merged, chosenTs: remoteData.chosenTs, chosenBy: remoteData.chosenBy };
                 changed = true;
               } else if (localData.difficulty == null && remoteData.difficulty != null) {
                 // Local never graded this word but the server has a grade — from
                 // another device, or a server-side change that didn't bump
                 // last_seen_at (which the plain LWW gate above would miss). Adopt
                 // the grade without disturbing local exposure counts (#41).
-                newDatabase[wordKey] = { ...localData, mastery: remoteData.mastery, difficulty: remoteData.difficulty };
+                newDatabase[wordKey] = { ...merged, mastery: remoteData.mastery, difficulty: remoteData.difficulty };
                 changed = true;
               }
             }
@@ -1513,6 +1551,7 @@ export const useAppStore = create<AppState>()(
                     promotedTs: r.promotedTs ?? null,
                     chosenTs: r.chosenTs ?? null,
                     chosenBy: r.chosenBy ?? null,
+                    scheduleTs: r.scheduleTs ?? null,
                   };
                 });
                 return { wordDatabase: newDatabase };
@@ -1556,6 +1595,7 @@ export const useAppStore = create<AppState>()(
                     promotedTs: r.promotedTs ?? null,
                     chosenTs: r.chosenTs ?? null,
                     chosenBy: r.chosenBy ?? null,
+                    scheduleTs: r.scheduleTs ?? null,
                   };
                   added++;
                 }
@@ -1622,6 +1662,12 @@ export const useAppStore = create<AppState>()(
         // single-kana parse fragment (mirrors the healing pass's filter).
         const surfaceSyncable = (key: string) =>
           /[぀-ゟ゠-ヿ一-鿿㐀-䶿々]/.test(key) && !(key.length === 1 && /[぀-ゟ゠-ヿ]/.test(key));
+        // Only a full pull knows what's missing on the server; a partial one has
+        // just the rows that changed.
+        if (!full) {
+          set({ progressCursor: { userId, ts: Math.max(cursor!.ts, pulled.cursor ?? 0), fullAt: cursor!.fullAt } });
+          return;
+        }
         const toPush = Object.entries(get().wordDatabase)
           .filter(([key, w]) => {
             if (w.difficulty == null) return false;
@@ -1645,6 +1691,25 @@ export const useAppStore = create<AppState>()(
             console.warn('[store] local→server grade reconcile failed:', e);
           });
         }
+
+        // Schedules newer here than on the server: a write that never arrived (one
+        // dropped by the old outbox, or made before a reinstall of the other side).
+        // Send them again with their own clock; the server takes each only if it's
+        // still the newest.
+        const behind = Object.entries(get().wordDatabase).filter(([key, w]) => {
+          const remote = remoteProgress[w.jmdictEntryId ?? key];
+          // Active words only: a queued one's intake belongs to the server's daily
+          // promotion, which a re-send could undo.
+          if (!remote || w.stability == null || w.intakeStatus !== 'active' || TOMBSTONED_WORD_IDS.has(w.jmdictEntryId ?? key)) return false;
+          const localClock = Math.max(w.scheduleTs ?? 0, w.lastReviewedTs ?? 0);
+          return localClock > Math.max(remote.scheduleTs ?? 0, remote.lastReviewedTs ?? 0);
+        });
+        if (behind.length > 0) {
+          const { pushWordSchedules } = await import('./api');
+          await pushWordSchedules(userId, behind.map(([key, w]) => ({ wordId: w.jmdictEntryId ?? key, w })))
+            .catch((e) => console.warn('[store] schedule re-push failed:', e));
+        }
+        set({ progressCursor: { userId, ts: pulled.cursor ?? cursor?.ts ?? 0, fullAt: Date.now() } });
       },
 
       // Backfill degraded cached words:
@@ -2114,6 +2179,7 @@ export const useAppStore = create<AppState>()(
         lastStudyPacingResetTs: state.lastStudyPacingResetTs,
         lastFuriganaRealignTs: state.lastFuriganaRealignTs,
         lastJlptLabelRefreshTs: state.lastJlptLabelRefreshTs,
+        progressCursor: state.progressCursor,
         dismissedArticleIds: capIds(state.dismissedArticleIds),
         readArticleIds: capIds(state.readArticleIds),
         readerFontSize: state.readerFontSize,
@@ -2281,3 +2347,4 @@ export const useAppStore = create<AppState>()(
     }
   )
 );
+
