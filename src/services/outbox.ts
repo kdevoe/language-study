@@ -42,7 +42,7 @@ export type Op = (
   | { t: 'update'; table: string; patch: Row; match: Record<string, string | number> }
   | { t: 'rpc'; fn: string; args: Row }
   | { t: 'call'; name: string; args: unknown[] }
-) & { key?: string; uid?: string; tries?: number; netTries?: number; failedAt?: number; retryAt?: number };
+) & { key?: string; uid?: string; tries?: number; netTries?: number; netFailedAt?: number; failedAt?: number; retryAt?: number };
 
 /**
  * How long server-side failures (5xx, 429) may go on before an op is dropped, so
@@ -51,6 +51,8 @@ export type Op = (
  */
 const GIVE_UP_MS = 24 * 60 * 60_000;
 const retryDelay = (tries: number) => Math.min(10 * 60_000, 60_000 * 2 ** (tries - 1));
+/** An op whose request never gets an answer while the device is online is dropped after this long. */
+const NET_GIVE_UP_MS = 3 * 24 * 60 * 60_000;
 /** After a network failure or timeout: 15s, 30s, … up to 5 minutes. */
 const netDelay = (tries: number) => Math.min(5 * 60_000, 15_000 * 2 ** (tries - 1));
 /** Rows per upsert request. */
@@ -94,6 +96,19 @@ const memory: { id: number; op: Op }[] = [];
 /** Ops waiting, per lane (IndexedDB or memory), so new writes keep their place behind them. */
 let lanes = new Map<string | null, number>();
 let queued = 0;
+/**
+ * Writes in a lane that are being sent or queued right now. Counted before the
+ * first await, so a second write in the lane can't overtake the first while it's
+ * in flight (or still being queued after a failure).
+ */
+const busy = new Map<string, number>();
+const hold = (lane: string | null) => { if (lane !== null) busy.set(lane, (busy.get(lane) ?? 0) + 1); };
+const release = (lane: string | null) => {
+  if (lane === null) return;
+  const n = (busy.get(lane) ?? 1) - 1;
+  if (n > 0) busy.set(lane, n); else busy.delete(lane);
+};
+const laneTaken = (lane: string | null) => lane !== null && ((lanes.get(lane) ?? 0) > 0 || (busy.get(lane) ?? 0) > 0);
 
 async function all(): Promise<{ id: IDBValidKey; op: Op }[]> {
   const d = await db();
@@ -176,33 +191,43 @@ function chunked(op: Op): Op[] {
 export async function send(op: Op): Promise<{ error: { message: string } | null; data?: unknown }> {
   if (op.t === 'insert' && op.row.id == null) op = { ...op, row: { ...op.row, id: crypto.randomUUID() } };
   const parts = chunked(op);
+  const lane = laneOf(op);
+  // Whether a write in this lane is already waiting or under way: then this one
+  // queues behind it. Decided before the first await.
+  const behind = isOffline() || laneTaken(lane);
+  hold(lane);
   let refused: { message: string } | null = null;
   let data: unknown;
-  for (let i = 0; i < parts.length; i++) {
-    const part = parts[i];
-    const lane = laneOf(part);
-    if (isOffline() || (lane !== null && (lanes.get(lane) ?? 0) > 0)) {
-      // Everything from here on queues, in order.
-      for (const rest of parts.slice(i)) await enqueue(rest).catch((e) => console.warn('[outbox] could not queue a write:', e));
-      if (!isOffline()) void flushOutbox();
-      return { error: refused };
+  try {
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
+      if (behind || isOffline()) {
+        // Everything from here on queues, in order.
+        for (const rest of parts.slice(i)) await enqueue(rest).catch((e) => console.warn('[outbox] could not queue a write:', e));
+        return { error: refused };
+      }
+      const res = await run(part);
+      if (!res.error) { data = res.data; continue; }
+      if (isRetryable(res.status)) {
+        // The failed part waits as if a flush had tried it; the rest queue behind it.
+        const now = Date.now();
+        const net = res.status === 0 || res.status === 401;
+        const wait = net ? netDelay(1) : retryDelay(1);
+        const failed: Op = net
+          ? { ...part, netTries: 1, netFailedAt: now, retryAt: now + wait }
+          : { ...part, tries: 1, failedAt: now, retryAt: now + wait };
+        for (const rest of [failed, ...parts.slice(i + 1)]) await enqueue(rest).catch((e) => console.warn('[outbox] could not queue a write:', e));
+        scheduleFlush(wait);
+        return { error: refused };
+      }
+      refused = res.error;
     }
-    const res = await run(part);
-    if (!res.error) { data = res.data; continue; }
-    if (isRetryable(res.status)) {
-      // The failed part waits as if a flush had tried it; the rest queue behind it.
-      const now = Date.now();
-      const wait = res.status === 0 || res.status === 401 ? netDelay(1) : retryDelay(1);
-      const failed: Op = res.status === 0 || res.status === 401
-        ? { ...part, netTries: 1, retryAt: now + wait }
-        : { ...part, tries: 1, failedAt: now, retryAt: now + wait };
-      for (const rest of [failed, ...parts.slice(i + 1)]) await enqueue(rest).catch((e) => console.warn('[outbox] could not queue a write:', e));
-      scheduleFlush(wait);
-      return { error: refused };
-    }
-    refused = res.error;
+    return { error: refused, data };
+  } finally {
+    release(lane);
+    // Anything that queued behind this write can go now.
+    if (queued > 0 && !isOffline()) void flushOutbox();
   }
-  return { error: refused, data };
 }
 
 let flushing: Promise<void> | null = null;
@@ -234,8 +259,6 @@ export function flushOutbox(): Promise<void> {
   flushing = (async () => {
     let nextWake = Infinity;
     try {
-      const uid = currentUid();
-      if (!uid) return; // signed out: keep everything for when this account is back
       const blocked = new Set<string>();
       let triedRefresh = false;
       // New writes can land while this runs; pass again until a pass finds nothing to do.
@@ -243,6 +266,9 @@ export function flushOutbox(): Promise<void> {
         let progressed = false;
         for (const { id, op } of await all()) {
           if (isOffline()) return;
+          // Read per op: the account can change while a flush runs.
+          const uid = currentUid();
+          if (!uid) return; // signed out: keep everything for when this account is back
           const lane = laneOf(op);
           if (lane !== null && blocked.has(lane)) continue;
           if (op.uid && op.uid !== uid) {
@@ -255,10 +281,18 @@ export function flushOutbox(): Promise<void> {
             if (lane !== null) blocked.add(lane);
             continue;
           }
-          let res = await run(op);
-          if (res.error && res.status === 401 && !triedRefresh) {
-            triedRefresh = true;
-            if (await refreshLogin()) res = await run(op);
+          // A send() in this lane is under way: it goes first, and flushes after.
+          if (lane !== null && (busy.get(lane) ?? 0) > 0) { blocked.add(lane); continue; }
+          hold(lane);
+          let res: SendResult;
+          try {
+            res = await run(op);
+            if (res.error && res.status === 401 && !triedRefresh) {
+              triedRefresh = true;
+              if (await refreshLogin()) res = await run(op);
+            }
+          } finally {
+            release(lane);
           }
           if (!res.error) {
             await remove(id);
@@ -270,12 +304,29 @@ export function flushOutbox(): Promise<void> {
             // No connection, the request timed out, or a login that can't refresh
             // yet: wait and try again, without spending a try. Counting 401s dropped
             // every write made while a device's login had lapsed (an iPad's kanji
-            // grades, 2026-12). The same failure would hit every lane, so stop here.
+            // grades, 2026-12).
             const netTries = (op.netTries ?? 0) + 1;
+            const netFailedAt = op.netFailedAt ?? now;
             const retryAt = now + netDelay(netTries);
-            await replace(id, { ...op, netTries, retryAt });
-            nextWake = Math.min(nextWake, retryAt);
-            return;
+            // Offline or signed out, every lane would fail the same way: stop here.
+            if (isOffline() || res.status === 401) {
+              await replace(id, { ...op, netTries, netFailedAt, retryAt });
+              nextWake = Math.min(nextWake, retryAt);
+              return;
+            }
+            // Online but this request never answers (it times out every time, or a
+            // replay handler throws): hold only its lane, and give up after days,
+            // not never.
+            if (now - netFailedAt < NET_GIVE_UP_MS) {
+              await replace(id, { ...op, netTries, netFailedAt, retryAt });
+              nextWake = Math.min(nextWake, retryAt);
+              if (lane !== null) blocked.add(lane);
+              continue;
+            }
+            drop(op, `gave up after ${netTries} tries over ${Math.round((now - netFailedAt) / 86_400_000)} days without an answer: ${res.error.message}`);
+            await remove(id);
+            progressed = true;
+            continue;
           }
           if (isRetryable(res.status)) {
             const tries = (op.tries ?? 0) + 1;

@@ -13,6 +13,8 @@ import { reportFailure } from './failures';
 
 let inFlight: { uid: string; run: Promise<boolean> } | null = null;
 let lastDone = 0;
+/** A start-up asked to promote while another sync was running: done once that one ends. */
+let promoteAfter: string | null = null;
 
 /**
  * Push queued writes, then pull everything. Resolves true when the word sync
@@ -20,7 +22,19 @@ let lastDone = 0;
  * after the last one finished is skipped (resolving true).
  */
 export function syncAll(uid: string, opts: { promote?: boolean; minGapMs?: number } = {}): Promise<boolean> {
-  if (inFlight?.uid === uid) return inFlight.run;
+  if (inFlight?.uid === uid) {
+    if (!opts.promote) return inFlight.run;
+    // Joining a run that wasn't going to promote: promote once it's done (and only
+    // if its word pull worked).
+    promoteAfter = uid;
+    return inFlight.run.then(async (ok) => {
+      if (ok && promoteAfter === uid) {
+        promoteAfter = null;
+        try { await useAppStore.getState().promoteIntakeQueue(Date.now()); } catch (e) { console.warn('[sync] intake promotion failed:', e); }
+      }
+      return ok;
+    });
+  }
   if (opts.minGapMs && Date.now() - lastDone < opts.minGapMs) return Promise.resolve(true);
   const run = (async () => {
     // Writes queued offline go up first, so the pulls can't overwrite them.
@@ -39,7 +53,8 @@ export function syncAll(uid: string, opts: { promote?: boolean; minGapMs?: numbe
     const wordsOk = await words;
     // The daily intake promotion (#68) must see the synced queue and cap; skipped
     // when the pull failed, so another device's batch isn't promoted twice.
-    if (wordsOk && opts.promote) {
+    if (wordsOk && (opts.promote || promoteAfter === uid)) {
+      promoteAfter = null;
       try { await useAppStore.getState().promoteIntakeQueue(Date.now()); } catch (e) { console.warn('[sync] intake promotion failed:', e); }
     }
     // Today's new kanji wait for the word sync too: its preference pull sets
