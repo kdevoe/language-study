@@ -215,7 +215,7 @@ async function callToolClaude<T>(opts: ToolCall): Promise<T> {
  * A Claude text call with Gemini behind it: when Claude is out (or marked out),
  * the same prompt goes to Gemini. `claude` makes the call and returns the text.
  */
-export async function withGeminiFallback(claude: () => Promise<string>, prompt: string, opts: { json?: boolean; maxTokens?: number } = {}): Promise<string> {
+export async function withGeminiFallback(claude: () => Promise<string>, prompt: string, opts: { json?: boolean; maxTokens?: number; signal?: AbortSignal } = {}): Promise<string> {
   if (!isOut('claude')) {
     try {
       return await claude();
@@ -224,7 +224,7 @@ export async function withGeminiFallback(claude: () => Promise<string>, prompt: 
       markOut('claude', e);
     }
   }
-  return (await geminiText(prompt, { json: opts.json, maxTokens: opts.maxTokens ? Math.max(opts.maxTokens, 2048) : undefined })).text;
+  return (await geminiText(prompt, { json: opts.json, maxTokens: opts.maxTokens ? Math.max(opts.maxTokens, 2048) : undefined, signal: opts.signal })).text;
 }
 
 /** Plain text completion (the editor's writer step). */
@@ -248,19 +248,19 @@ async function completeClaude(opts: { model: string; prompt: string; maxTokens: 
  * thinks at medium effort by default; disabling it is allowed at effort high or
  * below. Returns the reply text; throws on a refusal or an empty reply.
  */
-export function quickHaiku(prompt: string, maxTokens = 1024): Promise<string> {
+export function quickHaiku(prompt: string, maxTokens = 1024, signal?: AbortSignal): Promise<string> {
   // Gemini thinks too, so its fallback gets room for that beside the answer.
-  return withGeminiFallback(() => quickHaikuClaude(prompt, maxTokens), prompt, { maxTokens: Math.max(maxTokens, 2048) });
+  return withGeminiFallback(() => quickHaikuClaude(prompt, maxTokens, signal), prompt, { maxTokens: Math.max(maxTokens, 2048), signal });
 }
 
-async function quickHaikuClaude(prompt: string, maxTokens: number): Promise<string> {
+async function quickHaikuClaude(prompt: string, maxTokens: number, signal?: AbortSignal): Promise<string> {
   const msg = await anthropic.messages.create({
     model: CLAUDE_HAIKU,
     max_tokens: maxTokens,
     thinking: { type: 'disabled' },
     messages: [{ role: 'user', content: prompt }],
   // deno-lint-ignore no-explicit-any
-  } as any);
+  } as any, signal ? { signal } : undefined);
   if (msg.stop_reason === 'refusal') throw new Error('declined by model');
   const text = textOf(msg);
   if (!text) throw new Error('empty reply');

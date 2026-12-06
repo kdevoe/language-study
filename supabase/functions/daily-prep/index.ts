@@ -13,6 +13,9 @@
 //     2. Intake: the same ranking the app uses (_shared/intake.ts) picks today's
 //        new words up to new_words_per_day, minus any already promoted today.
 //     3. A per-level snapshot for 進捗's "this week".
+//     4. The reader's lexicon (readerVocab.rebuildLexicon) is rebuilt and stored,
+//        so the 09:00 refill and the day's tapped articles read it instead of
+//        building it each time.
 //   digest (09:40 UTC) — after the refill: requests today's morning podcast
 //     through generate-podcast (service call; it dedupes by date and applies the
 //     learner's own limits), so it's ready before they open 聞く.
@@ -22,7 +25,7 @@
 
 import { createClient, type SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { resolveCaller, actingUserId } from '../_shared/auth.ts';
-import { fetchAllRows } from '../_shared/readerVocab.ts';
+import { fetchAllRows, rebuildLexicon } from '../_shared/readerVocab.ts';
 import { selectPromotions, workingLevel, type IntakeItem, type IntakeCandidate, type LevelProgress } from '../_shared/intake.ts';
 
 const json = (status: number, body: unknown) =>
@@ -244,7 +247,15 @@ Deno.serve(async (req) => {
   if (!userId) return json(400, { error: 'userId required' });
   const stage = body?.stage === 'digest' ? 'digest' : 'intake';
   try {
-    const result = stage === 'digest' ? await runDigest(supabase, userId, serviceKey) : await runIntake(supabase, userId);
+    const result = stage === 'digest' ? await runDigest(supabase, userId, serviceKey) : {
+      ...await runIntake(supabase, userId),
+      // After intake, which doesn't change mastery. A failure leaves the stored copy
+      // to age out; generators then build it live.
+      lexiconWords: await rebuildLexicon(supabase, userId).then((e) => e.length).catch((e) => {
+        console.warn(`[daily-prep] lexicon rebuild failed for ${userId}:`, e instanceof Error ? e.message : e);
+        return null;
+      }),
+    };
     console.log(`[daily-prep] ${stage} ${userId}:`, JSON.stringify(result));
     return json(200, { stage, ...result });
   } catch (e) {

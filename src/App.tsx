@@ -25,7 +25,7 @@ import { fetchJlptTotals } from './services/jmdict'
 import { resetPlaylists } from './services/playlists'
 import { unlockSharedAudio } from './services/sharedAudio'
 import { useEffect, useState, useCallback, useRef } from 'react'
-import { fetchNewsFeed, NewsArticle, LongFormWork, type WorkReadingPosition, requestArticleProcessing, fetchReadyBufferArticles, ensureBuffer, isServerBusyError, updateWorkStatus, fetchWorks, fetchWorkResumeArticle } from './services/api'
+import { fetchNewsFeed, NewsArticle, LongFormWork, type WorkReadingPosition, requestArticleProcessing, fetchReadyBufferArticles, ensureBuffer, articleErrorMessage, updateWorkStatus, fetchWorks, fetchWorkResumeArticle } from './services/api'
 import { ChevronLeft } from 'lucide-react'
 import { UpdatePrompt } from './components/UpdatePrompt'
 import { OpenSettingsContext, PageHeading, type TitleSwitch } from './components/PageHeading'
@@ -557,18 +557,23 @@ function App() {
     // Mark this as the live open request. Any in-flight processing for a PREVIOUS
     // tap will see a changed token when it resolves and decline to navigate.
     pendingOpenIdRef.current = article.id;
-    // Reading marks the article read (so it's never pulled back in as a fresh
+    // Opening marks the article read (so it's never pulled back in as a fresh
     // suggestion) but does NOT remove it from the visible feed — the user
-    // dismisses it manually when they're done with it.
-    markArticleRead(article.id);
-    watchForFreshReady(); // reading a buffer article frees a slot → server refills
+    // dismisses it manually when they're done with it. Only once it opens, with
+    // its content in hand: marked at the tap, a card whose processing then
+    // failed was left as a `read` row with no content and vanished on reload.
+    const open = (a: NewsArticle) => {
+      markArticleRead(article.id!);
+      watchForFreshReady(); // reading a buffer article frees a slot → server refills
+      openReader(a);
+    };
     // NOTE: do NOT null currentArticle here. The Reader loads its own article by id on
     // mount (keyed by activeArticle.id), so blanking the shared currentArticle only
     // served to flash the article you're currently reading down to a spinner the moment
     // you tapped a different one — before the new article had even finished loading.
 
     if (articlesCache[article.id]) {
-      openReader(articlesCache[article.id]);
+      open(articlesCache[article.id]);
       return;
     }
 
@@ -595,23 +600,16 @@ function App() {
       if (fromServer) {
         saveProcessedArticle(article.id, fromServer);
         // Cached now; only navigate if the user is still waiting on THIS article.
-        if (pendingOpenIdRef.current === article.id) openReader(fromServer);
+        if (pendingOpenIdRef.current === article.id) open(fromServer);
         return;
       }
 
       // Genuinely not processed yet — process on demand, then open the Reader.
       const processed = await handleProcessArticle(article, userId);
-      if (pendingOpenIdRef.current === article.id) openReader(processed);
+      if (pendingOpenIdRef.current === article.id) open(processed);
     } catch (e) {
       console.error('[select] Failed to open article:', article.id, e);
-      const busy = isServerBusyError(e);
-      setActionError(
-        isOffline()
-          ? "This article isn't saved for offline. It opens once you're connected."
-          : busy
-          ? "The server's busy right now — give it a moment and tap again."
-          : "Couldn't load this article. Please try again, or pick another."
-      );
+      setActionError(await articleErrorMessage(e));
     } finally {
       setProcessing(article.id, false);
     }

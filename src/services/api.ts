@@ -94,6 +94,7 @@ export const workPartArticleId = (workId: string, partIndex: number) => `lf-${wo
 
 import { supabase } from './supabase'
 import { captureError } from './monitoring'
+import { timeoutAfter } from './foreground'
 import type { SearchCorpus } from './archiveSearch'
 import { writeListCache } from './listCache'
 import { addActivity } from './activity'
@@ -278,6 +279,11 @@ export async function fetchProcessedArticleById(articleId: string, userId: strin
   return offlineFirst(`article:${articleId}`, () => fetchProcessedArticleRemote(articleId, userId));
 }
 
+// How long an article read may take before it counts as failed. A stalled
+// PostgREST otherwise held the tap's spinner up to the client-wide 45s
+// (foreground.ts), twice with the retry.
+const ARTICLE_READ_TIMEOUT_MS = 12_000;
+
 async function fetchProcessedArticleRemote(articleId: string, userId: string): Promise<NewsArticle | null> {
   for (let attempt = 0; ; attempt++) {
     const { data, error } = await supabase
@@ -285,6 +291,7 @@ async function fetchProcessedArticleRemote(articleId: string, userId: string): P
       .select('content')
       .eq('id', articleId)
       .eq('user_id', userId)
+      .abortSignal(timeoutAfter(ARTICLE_READ_TIMEOUT_MS))
       .maybeSingle();
     if (!error) return (data?.content as NewsArticle) ?? null;
     console.error('Error fetching processed article:', error);
@@ -352,7 +359,8 @@ export async function fetchReadyBufferRemote(userId: string, limit = 10): Promis
     .eq('source_type', 'news') // long-form parts live in the Library, not the feed
     .eq('status', 'ready')
     .order('created_at', { ascending: false })
-    .limit(limit);
+    .limit(limit)
+    .abortSignal(timeoutAfter(ARTICLE_READ_TIMEOUT_MS));
   if (error) throw new Error(error.message);
   return (data ?? []).map((r) => r.content as NewsArticle).filter(Boolean);
 }
@@ -624,6 +632,9 @@ export async function updateWorkStatus(
   if (error) console.error('[api] updateWorkStatus failed:', error);
 }
 
+// fetch-raw-news reads several feeds; past this the feed shows what it has (none, or the ready buffer).
+const NEWS_FEED_TIMEOUT_MS = 30_000;
+
 export async function fetchNewsFeed(page: number = 1, topics: string[] | null = null): Promise<NewsArticle[]> {
   const devMode = import.meta.env.VITE_DEV_MODE === 'true';
   if (!devMode) {
@@ -634,7 +645,7 @@ export async function fetchNewsFeed(page: number = 1, topics: string[] | null = 
   }
 
   try {
-    const { articles } = await invokeEdgeFn<{ articles: NewsArticle[] }>('fetch-raw-news', { page, topics });
+    const { articles } = await invokeEdgeFn<{ articles: NewsArticle[] }>('fetch-raw-news', { page, topics }, NEWS_FEED_TIMEOUT_MS);
     if (!articles || articles.length === 0) {
       console.warn(`[api] News API returned zero results for page ${page}. Check Edge Function logs.`);
       return [];
@@ -818,7 +829,14 @@ export async function rewriteArticleWithGemini(
   }
 }
 
-/** Invoke process-article on demand for a specific article the user tapped. */
+/**
+ * Have the server write an article the user tapped, and wait for it. The tap is
+ * a job: process-article claims the row as `pending`, answers at once (202) and
+ * writes the article in its own invocation, then marks the row `ready`, or
+ * `failed` with the reason in metadata.error. The row's status is the answer;
+ * a lost answer to the call (iOS drops requests when the app goes to the
+ * background) just means watching the row. Throws ArticleJobError for a failed run.
+ */
 export async function requestArticleProcessing(
   userId: string,
   articleId: string,
@@ -829,63 +847,103 @@ export async function requestArticleProcessing(
   meta?: { topic?: string; category?: string },
 ): Promise<ArticleBlock[]> {
   onProgress?.('Processing article on server...');
-  // The rewrite takes a minute or more, and iOS often drops a request that long
-  // (the app went to the background, a stale connection): the server still
-  // finishes and saves the article, but the call never answers, so the tap
-  // showed nothing and a second tap hit the in-flight guard. Watch the row as
-  // well and take whichever answers first; a dropped call keeps the watch going.
-  let callFailed = false;
-  const call = invokeEdgeFn<{ blocks: ArticleBlock[] }>('process-article', {
-    userId,
-    articleId,
-    title,
-    snippet,
-    sources,
-    ...meta,
-  }).then((r) => r.blocks).catch(async (e) => {
-    callFailed = true;
-    if (isDroppedCall(e)) return new Promise<never>(() => {});
-    // Any other error while the server is still writing the article (a gateway
-    // or relay error on a long rewrite) cut the answer, not the work: keep
-    // watching rather than show "couldn't load" for an article about to land.
-    const { data } = await supabase.from('processed_news').select('status')
-      .eq('id', articleId).eq('user_id', userId).maybeSingle();
-    if (data?.status === 'pending') return new Promise<never>(() => {});
-    throw e;
-  });
-  let callDone = false;
-  call.then(() => { callDone = true; }, () => { callDone = true; });
-  const watch = (async (): Promise<ArticleBlock[]> => {
-    const started = Date.now();
-    for (;;) {
-      await new Promise((r) => setTimeout(r, PROCESS_POLL_MS));
-      if (callDone) return new Promise<never>(() => {}); // the call answered: it wins
-      const { data } = await supabase.from('processed_news').select('status, content')
-        .eq('id', articleId).eq('user_id', userId).maybeSingle();
-      const blocks = (data?.content as NewsArticle | null)?.blocks;
-      if (data && data.status !== 'pending' && data.status !== 'failed' && blocks?.length) return blocks;
-      // A failed row only counts once the call is gone (an old failure is reset by a new run).
-      if (data?.status === 'failed' && callFailed) throw new Error('process-article failed');
-      if (Date.now() - started > PROCESS_GIVE_UP_MS) throw new Error('process-article timed out');
+  try {
+    const res = await invokeEdgeFn<{ blocks?: ArticleBlock[]; pending?: boolean }>('process-article', {
+      userId,
+      articleId,
+      title,
+      snippet,
+      sources,
+      ...meta,
+      background: true,
+    }, PROCESS_START_TIMEOUT_MS);
+    // Already written (or a server from before jobs, answering with the article).
+    if (res?.blocks?.length) {
+      onProgress?.('Done.');
+      return res.blocks;
     }
-  })();
-  const blocks = await Promise.race([call, watch]);
+  } catch (e) {
+    if (!isDroppedCall(e)) throw e;
+  }
+  const blocks = await watchArticleRow(userId, articleId);
   onProgress?.('Done.');
   return blocks;
 }
 
-const PROCESS_POLL_MS = 5000;
-const PROCESS_GIVE_UP_MS = 4 * 60_000;
+/** A run that ended `failed` on the server; the message is its reason. */
+export class ArticleJobError extends Error {
+  constructor(reason: string) {
+    super(reason);
+    this.name = 'ArticleJobError';
+  }
+}
+
+// The claim answers in a second or two; the article itself is watched on its row.
+const PROCESS_START_TIMEOUT_MS = 20_000;
+const PROCESS_POLL_MS = 3000;
+// A run has 130s of budget inside the function's 150s wall clock (process-article);
+// a row still pending well after that belongs to a run that died (database/47
+// marks it failed later).
+const PROCESS_DEAD_MS = 3 * 60_000;
+// A lost call may not have reached the claim: no row by then means it never started.
+const PROCESS_NO_ROW_MS = 15_000;
+const POLL_MISSES_MAX = 5;
+
+/** Wait for the article's row to leave `pending`: its blocks, or the run's failure. */
+async function watchArticleRow(userId: string, articleId: string): Promise<ArticleBlock[]> {
+  const started = Date.now();
+  let misses = 0;
+  for (;;) {
+    await new Promise((r) => setTimeout(r, PROCESS_POLL_MS));
+    const { data, error } = await supabase.from('processed_news')
+      .select('status, error:metadata->>error')
+      .eq('id', articleId).eq('user_id', userId)
+      .abortSignal(timeoutAfter(ARTICLE_READ_TIMEOUT_MS))
+      .maybeSingle();
+    if (error) {
+      if (++misses >= POLL_MISSES_MAX) throw new Error(`could not check article ${articleId}: ${error.message}`);
+      continue;
+    }
+    misses = 0;
+    const row = data as { status: string; error: string | null } | null;
+    const waited = Date.now() - started;
+    if (!row) {
+      if (waited > PROCESS_NO_ROW_MS) throw new Error('process-article never started');
+      continue;
+    }
+    if (row.status === 'failed') throw new ArticleJobError(row.error || 'process-article failed');
+    if (row.status === 'pending') {
+      if (waited > PROCESS_DEAD_MS) throw new ArticleJobError('process-article timed out');
+      continue;
+    }
+    const blocks = (await fetchProcessedArticleRemote(articleId, userId))?.blocks;
+    if (blocks?.length) return blocks;
+    throw new ArticleJobError(`article ${articleId} is ${row.status} with no content`);
+  }
+}
 
 /** The request itself was lost (no response), as opposed to the server answering with an error. */
 function isDroppedCall(e: unknown): boolean {
   const name = (e as { name?: string })?.name ?? '';
   const msg = e instanceof Error ? e.message : String(e);
-  // A gateway timeout (504, or 546 for the function's wall clock) cuts the
-  // response but not necessarily the work: the article may still land.
   const status = (e as { context?: { status?: number } })?.context?.status;
   return name === 'FunctionsFetchError' || status === 504 || status === 546
-    || /Failed to fetch|Load failed|network|NetworkError/i.test(msg);
+    || /Failed to fetch|Load failed|network|NetworkError|timed out/i.test(msg);
+}
+
+/** User-facing message for an article that couldn't be opened. */
+export async function articleErrorMessage(error: unknown): Promise<string> {
+  if (isOffline()) return "This article isn't saved for offline. It opens once you're connected.";
+  let kind = '';
+  try {
+    kind = (await (error as { context?: Response } | null)?.context?.clone().json())?.errorKind ?? '';
+  } catch {
+    // body wasn't JSON
+  }
+  if (kind === 'article_limit') return "That's today's limit for new articles. More tomorrow.";
+  if (kind === 'unauthorized') return 'You appear to be signed out. Refresh and try again.';
+  if (isServerBusyError(error)) return "The server's busy right now — give it a moment and tap again.";
+  return "Couldn't load this article. Please try again, or pick another.";
 }
 
 
