@@ -33,8 +33,10 @@ const REWRITE_BACKOFF_MS = [500, 1000, 2000];
 // fallback could run past that. So each run has a budget: every provider call
 // aborts when it's spent, a retry or the fallback isn't started without room to
 // finish, and the run fails with a reason (metadata.error) instead of dying.
-const JOB_BUDGET_MS = 130_000;
-const REWRITE_CALL_MAX_MS = 80_000;   // one generation; a hung call leaves room for a retry
+// ハルカ's part 1s took 92–139s from claim to save in production (Dec 2026), each
+// on its first attempt, so one generation is capped only by the budget itself.
+// metadata.timings records each stage, to tune these from data.
+const JOB_BUDGET_MS = 140_000;
 const REWRITE_RETRY_MIN_MS = 35_000;  // don't start another try with less than this left
 const REWRITE_START_MIN_MS = 40_000;  // nor the first one
 const FALLBACK_MIN_MS = 50_000;       // Sonnet writing a whole article
@@ -155,7 +157,7 @@ async function runRewriteWithRetry(
       throw new DeadlineError(`out of time after ${attempt} attempt(s): ${why.slice(0, 200)}`);
     }
     try {
-      const result = await geminiJson(ai, prompt, 32000, deadline, REWRITE_CALL_MAX_MS);
+      const result = await geminiJson(ai, prompt, 32000, deadline);
       const rawText = result.text
         .replace(/^```(json)?[\s\n]*/i, '')
         .replace(/[\s\n]*```$/i, '')
@@ -613,6 +615,12 @@ Deno.serve(async (req) => {
   // This run's time budget (see JOB_BUDGET_MS) and how far it got.
   const deadline: Deadline = { at: Date.now() + JOB_BUDGET_MS, minFallbackMs: FALLBACK_MIN_MS };
   let stage = 'request';
+  // Milliseconds per stage (source, concepts, lexicon, rewrite, save), kept in metadata.timings.
+  const timings: Record<string, number> = {};
+  const timed = async <T>(name: string, work: Promise<T>): Promise<T> => {
+    const t = Date.now();
+    try { return await work; } finally { timings[name] = Date.now() - t; }
+  };
 
   try {
     const body = await req.json();
@@ -717,7 +725,23 @@ Deno.serve(async (req) => {
     // ── News: claim, count and (for a tap) hand off ─────────────────────────
     // The background half of a tap: the user's call already claimed and counted it.
     const isJob = isNews && caller.kind === 'service' && body.job === true;
-    const tapped = isNews && (caller.kind === 'user' || isJob);
+    // A user's rewrite with no article id (the Reader's last-resort path,
+    // rewriteArticleWithGemini) is a tap too: same cap, no row to claim.
+    const isNewsRewrite = !isImport && !isPartJit;
+    const tapped = (isNews && isJob) || (isNewsRewrite && caller.kind === 'user');
+    const tapCapReached = async () => {
+      const { count } = await supabase
+        .from('processed_news')
+        .select('*', { count: 'exact', head: true })
+        .eq('user_id', userId)
+        .eq('source_type', 'news')
+        .eq('metadata->>origin', 'tap')
+        .gt('created_at', new Date(Date.now() - 24 * 3600_000).toISOString());
+      return (count ?? 0) >= TAP_DAILY_CAP;
+    };
+    if (isNewsRewrite && !isNews && caller.kind === 'user' && await tapCapReached()) {
+      return jsonError(429, `Daily article limit reached (${TAP_DAILY_CAP}/day). Try again tomorrow.`, 'article_limit');
+    }
     if (isNews) {
       // The row's reason and stage on any failure. Only a pending row moves: a
       // concurrent run that already saved the article keeps it.
@@ -725,28 +749,24 @@ Deno.serve(async (req) => {
         .update({
           status: 'failed',
           metadata: {
-            error: (reason ?? 'unknown').slice(0, 500), failed_stage: stage, failedAt: new Date().toISOString(),
+            error: (reason ?? 'unknown').slice(0, 500), failed_stage: stage, failedAt: new Date().toISOString(), timings,
             ...(tapped ? { origin: 'tap' } : {}),
           },
         })
-        .eq('user_id', userId).eq('id', articleId).eq('status', 'pending');
+        .eq('user_id', userId).eq('id', articleId)
+        // Also a claimed row an older app marked read (or a swipe dismissed) mid-run: still no content.
+        .or('status.eq.pending,and(status.in.(read,dismissed),content.is.null)');
     }
     if (isNews && caller.kind === 'user') {
       // A run is already under way (another tap, or the buffer producing this
       // story): the app watches the row rather than starting a second one.
+      // (A pending row: this check runs only when the cached check above found no content.)
       if (newsRow?.status === 'pending' && Date.now() - new Date(newsRow.created_at).getTime() < NEWS_PENDING_FRESH_MS) {
         return body.background === true
           ? accepted({ articleId })
           : jsonError(409, 'This article is already being prepared', 'article_in_progress');
       }
-      const { count: taps24h } = await supabase
-        .from('processed_news')
-        .select('*', { count: 'exact', head: true })
-        .eq('user_id', userId)
-        .eq('source_type', 'news')
-        .eq('metadata->>origin', 'tap')
-        .gt('created_at', new Date(Date.now() - 24 * 3600_000).toISOString());
-      if ((taps24h ?? 0) >= TAP_DAILY_CAP) {
+      if (await tapCapReached()) {
         return jsonError(429, `Daily article limit reached (${TAP_DAILY_CAP}/day). Try again tomorrow.`, 'article_limit');
       }
       // Claim. A placeholder row (an older app marked a card read before it was
@@ -953,7 +973,7 @@ Deno.serve(async (req) => {
         created_at: new Date().toISOString(),
       }, { onConflict: 'user_id,id' });
       failClaim = async (reason?: string) => await supabase.from('processed_news')
-        .update({ status: 'failed', metadata: { error: (reason ?? 'unknown').slice(0, 500), failed_stage: stage, failedAt: new Date().toISOString() } })
+        .update({ status: 'failed', metadata: { error: (reason ?? 'unknown').slice(0, 500), failed_stage: stage, failedAt: new Date().toISOString(), timings } })
         .eq('user_id', userId).eq('id', partId);
 
       jitWork = { id: workRow.id, title: workRow.title, source_type: workRow.source_type };
@@ -992,7 +1012,7 @@ Deno.serve(async (req) => {
     stage = 'source';
     if (!isLongform && Array.isArray(sources) && sources.length > 0) {
       try {
-        const built = await buildSourceBlock(sources as SourceRef[], jinaKey);
+        const built = await timed('source', buildSourceBlock(sources as SourceRef[], jinaKey));
         if (built.text) {
           sourceText = built.text;
           sourceChars = built.chars;
@@ -1009,6 +1029,8 @@ Deno.serve(async (req) => {
 
     if (requireFull && !isLongform && sourceKind !== 'full') {
       console.log(JSON.stringify({ fn: 'process-article', skipped: 'thin_source', articleId, sourceKind, sourceChars, sourceUrls }));
+      // ensure-buffer marks its own slot; a user who asked for this leaves a claimed row behind.
+      if (failClaim) await failClaim(`thin_source: ${sourceKind}, ${sourceChars} chars`).catch(() => {});
       return new Response(JSON.stringify({ error: 'source too thin', errorKind: 'thin_source', sourceKind, sourceChars }), {
         status: 422, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       });
@@ -1054,7 +1076,7 @@ Deno.serve(async (req) => {
     // fallback. Never rejects: failure degrades to concept-less behavior
     // (topic-independent floor, no clusters).
     const conceptsPromise: Promise<{ topics: Concept[]; actions: Concept[] } | null> =
-      extractConcepts(title, sourceText.slice(0, 2000), deadlineSignal(deadline, CONCEPTS_TIMEOUT_MS))
+      timed('concepts', extractConcepts(title, sourceText.slice(0, 2000), deadlineSignal(deadline, CONCEPTS_TIMEOUT_MS)))
         .catch((e) => {
           console.warn('[process-article] concept extraction failed (continuing without):', e instanceof Error ? e.message : e);
           return null;
@@ -1074,18 +1096,23 @@ Deno.serve(async (req) => {
       return [];
     });
     let lexicon: { words: string[] } | undefined;
+    // Stored per user (readerVocab, database/47); a live build when it's missing.
+    // A build still going after LEXICON_WAIT_MS means the database is struggling:
+    // go on without it, and without the cluster fallback's queries either (the
+    // build keeps running, and more load is the last thing the instance needs).
+    let lexiconSlow = false;
     try {
-      // Stored per user (readerVocab, database/47); a live build when it's missing.
-      // A build still going after LEXICON_WAIT_MS means the database is struggling:
-      // go on with the clusters rather than spend the budget waiting.
-      const words = await Promise.race([
+      const words = await timed('lexicon', Promise.race([
         buildLexicon(supabase, userId),
-        new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`lexicon not ready after ${LEXICON_WAIT_MS / 1000}s`)), LEXICON_WAIT_MS)),
-      ]);
+        new Promise<never>((_, reject) => setTimeout(() => {
+          lexiconSlow = true;
+          reject(new Error(`lexicon not ready after ${LEXICON_WAIT_MS / 1000}s`));
+        }, LEXICON_WAIT_MS)),
+      ]));
       if (words.length >= LEXICON_MIN_WORDS) lexicon = { words };
       console.log(`[process-article] Lexicon: ${words.length} allowed word(s)${lexicon ? '' : ` — below floor ${LEXICON_MIN_WORDS}, falling back to clusters`}`);
     } catch (lexErr) {
-      console.error('[process-article] Lexicon build failed (falling back to clusters):', lexErr);
+      console.error(`[process-article] Lexicon ${lexiconSlow ? 'too slow (no clusters either)' : 'build failed (falling back to clusters)'}:`, lexErr);
     }
     const targetWords = (await targetsPromise).map((t) => t.word);
     if (targetWords.length) console.log(`[process-article] Target words: ${targetWords.join(', ')}`);
@@ -1226,7 +1253,7 @@ Deno.serve(async (req) => {
     const newPalette: string[] = [];
     let vocabTargets: string[] = []; // legacy: kept for vocab_mode prompt back-compat
     const clusters: { concept: string; words: string[] }[] = [];
-    if (!lexicon) try {
+    if (!lexicon && !lexiconSlow) try {
       if (concepts.length > 0) {
         // One RPC per concept (parallel) reusing the existing candidate function unchanged
         // (no migration). Modest per-concept cap — we only surface a few words per cluster.
@@ -1395,7 +1422,7 @@ Deno.serve(async (req) => {
     const minChars = !isLongform && sourceKind === 'full' ? targetParagraphs * 60 : 0;
     stage = 'rewrite';
     needTime(deadline, REWRITE_START_MIN_MS, 'the rewrite');
-    const { blocks: rawBlocks, usage } = await runRewriteWithRetry(ai, prompt1, Math.max(1, Math.ceil(targetParagraphs * 0.6)), minChars, deadline);
+    const { blocks: rawBlocks, usage } = await timed('rewrite', runRewriteWithRetry(ai, prompt1, Math.max(1, Math.ceil(targetParagraphs * 0.6)), minChars, deadline));
 
     // 1.3 (path-forward): real prompt size + token counts, per article. One
     // greppable line for the function logs, and persisted into metadata below
@@ -1441,6 +1468,16 @@ Deno.serve(async (req) => {
     };
 
     stage = 'save';
+    // A swipe while this was being written (pending → dismissed) stands.
+    let savedStatus = 'ready';
+    if (isNews) {
+      const { data: now } = await supabase.from('processed_news').select('status')
+        .eq('user_id', userId).eq('id', finalArticleId).maybeSingle();
+      if (now?.status === 'dismissed') savedStatus = 'dismissed';
+    }
+    // The save's own time can't go in the row it writes: the total stands in.
+    timings.total = Date.now() - (deadline.at - JOB_BUDGET_MS);
+    const saveStarted = Date.now();
     const { error: saveError } = await supabase
       .from('processed_news')
       .upsert({
@@ -1451,7 +1488,7 @@ Deno.serve(async (req) => {
         // When ensureBuffer pre-claimed a `pending` row, this upsert flips it to
         // `ready` (conflict target is the composite PK). On a fresh on-tap insert
         // it's `ready` from the start.
-        status: 'ready',
+        status: savedStatus,
         // Queryable fullness columns — let us aggregate "what % of articles got
         // full text vs a bare snippet" over time (see database/20_source_fullness.sql).
         source_kind: sourceKind,
@@ -1464,6 +1501,7 @@ Deno.serve(async (req) => {
           category,
           // Counted against the daily tap cap.
           ...(tapped ? { origin: 'tap' } : {}),
+          timings,
           // Where the article came from, so a fullness audit can see which
           // outlets failed extraction (database/20_source_fullness.sql).
           ...(sourceUrls.length ? { sourceUrls } : {}),
@@ -1486,6 +1524,7 @@ Deno.serve(async (req) => {
         },
       }, { onConflict: 'user_id,id' });
 
+    timings.save = Date.now() - saveStarted;
     if (saveError) {
       console.error('[process-article] Save error:', saveError);
       // The part's pending claim flips to failed so the retry affordance works.

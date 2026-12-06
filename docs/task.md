@@ -712,3 +712,10 @@
   - [x] Phase 5 (`feat/offline-states`): offline states in existing UI (`hooks/useOnline.ts`, `NEEDS_CONNECTION`), no new UI.
   - [x] Phase 6 (`feat/offline-states`): pack pre-translates sentences via `dictionary-lookup` `translate_batch` (own articles only, 10 articles/day, saved on the row).
   - [ ] Real iPhone airplane-mode check (cold launch >1 h after last online use)
+- [/] Robustness, phase 3: articles as background jobs (#254, `fix/articles-as-jobs`)
+  - [x] A tap claims the row `pending`, answers 202, writes in a service-role self-call. The app polls the row's status. Any failure → `failed` with `metadata.error` and `failed_stage`.
+  - [x] 140s budget per run (provider calls abort, no retry or Sonnet fallback without room to finish). `metadata.timings` per stage, to tune it.
+  - [x] 30 taps/day cap (`article_limit`), the Reader's id-less rewrite included. Read is marked only once an article opens.
+  - [x] Lexicon stored per user (`reader_lexicon`), rebuilt by daily-prep. ensure-buffer slots run side by side.
+  - [ ] Apply `database/47` (reader_lexicon, 10-minute reclaim of rows pending 15+ min), deploy process-article, ensure-buffer, daily-prep, generate-song, then merge
+  - [ ] After a week: read `metadata.timings` and `failed_stage` to tune the budget

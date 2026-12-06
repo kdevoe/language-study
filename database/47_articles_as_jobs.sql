@@ -28,12 +28,17 @@ do $$ begin
 end $$;
 
 -- ── Stuck pending rows ───────────────────────────────────────────────────────
--- A run's budget is 130s (process-article JOB_BUDGET_MS) inside a 150s wall
+-- A run's budget is 140s (process-article JOB_BUDGET_MS) inside a 150s wall
 -- clock, so 15 minutes is far past any live run. The buffer's own reclaim
 -- (ensure_buffer_claim, 5 min, news only) still runs when the buffer refills;
--- this one also reaches parts and taps, and says why.
-create index if not exists processed_news_pending_idx
-  on public.processed_news (created_at) where status = 'pending';
+-- this one also reaches parts and taps, and says why. A tapped row (metadata
+-- origin 'tap') that an older app marked read at the tap, or a swipe dismissed,
+-- while it was still being written counts too while it has no content; a swiped
+-- card's tombstone (no origin) is left alone.
+drop index if exists public.processed_news_pending_idx;
+create index if not exists processed_news_unfinished_idx
+  on public.processed_news (created_at)
+  where status = 'pending' or (content is null and status in ('read', 'dismissed'));
 
 create or replace function public.reclaim_stuck_articles(p_minutes int default 15)
 returns int
@@ -50,7 +55,8 @@ begin
            'error', format('still pending after %s min: the run never finished', p_minutes),
            'failed_stage', 'reclaimed',
            'failedAt', now())
-   where status = 'pending'
+   where (status = 'pending' or (content is null and status in ('read', 'dismissed')))
+     and (status = 'pending' or metadata->>'origin' = 'tap')
      and created_at < now() - make_interval(mins => p_minutes);
   get diagnostics n = row_count;
   return n;

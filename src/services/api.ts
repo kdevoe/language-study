@@ -216,7 +216,11 @@ async function consumeNow(
     .update(patch)
     .eq('user_id', userId)
     .eq('id', articleId)
-    .in('status', ['ready', 'pending'])
+    // Read needs content: a `pending` row is still being written, and marking it
+    // read stranded a failed run (only pending rows are marked failed). A swipe
+    // still moves a pending buffer slot, so the slot frees and the story never
+    // lands `ready` in a buffer the feed hides (process-article keeps the dismissal).
+    .in('status', kind === 'read' ? ['ready'] : ['ready', 'pending'])
     .select('id');
   if (error) {
     console.error(`[api] markArticleConsumed(${kind}) failed:`, error);
@@ -847,6 +851,7 @@ export async function requestArticleProcessing(
   meta?: { topic?: string; category?: string },
 ): Promise<ArticleBlock[]> {
   onProgress?.('Processing article on server...');
+  const tappedAt = Date.now();
   try {
     const res = await invokeEdgeFn<{ blocks?: ArticleBlock[]; pending?: boolean }>('process-article', {
       userId,
@@ -864,6 +869,11 @@ export async function requestArticleProcessing(
     }
   } catch (e) {
     if (!isDroppedCall(e)) throw e;
+    // The claim may not have landed: an older row (a failed run, a placeholder)
+    // isn't this run's answer.
+    const blocks = await watchArticleRow(userId, articleId, tappedAt);
+    onProgress?.('Done.');
+    return blocks;
   }
   const blocks = await watchArticleRow(userId, articleId);
   onProgress?.('Done.');
@@ -881,22 +891,29 @@ export class ArticleJobError extends Error {
 // The claim answers in a second or two; the article itself is watched on its row.
 const PROCESS_START_TIMEOUT_MS = 20_000;
 const PROCESS_POLL_MS = 3000;
-// A run has 130s of budget inside the function's 150s wall clock (process-article);
+// A run has 140s of budget inside the function's 150s wall clock (process-article);
 // a row still pending well after that belongs to a run that died (database/47
 // marks it failed later).
 const PROCESS_DEAD_MS = 3 * 60_000;
 // A lost call may not have reached the claim: no row by then means it never started.
 const PROCESS_NO_ROW_MS = 15_000;
+// Server and phone clocks differ: a row stamped this much before the tap still counts as this run's.
+const CLOCK_SLACK_MS = 30_000;
 const POLL_MISSES_MAX = 5;
 
-/** Wait for the article's row to leave `pending`: its blocks, or the run's failure. */
-async function watchArticleRow(userId: string, articleId: string): Promise<ArticleBlock[]> {
+/**
+ * Wait for the article's row to leave `pending`: its blocks, or the run's failure.
+ * `since` is set when the tap's call went unanswered, so the claim may never have
+ * landed: then a failure or a row without content counts only if it's from this
+ * run (stamped after the tap), and is otherwise waited out like a pending one.
+ */
+async function watchArticleRow(userId: string, articleId: string, since?: number): Promise<ArticleBlock[]> {
   const started = Date.now();
   let misses = 0;
   for (;;) {
     await new Promise((r) => setTimeout(r, PROCESS_POLL_MS));
     const { data, error } = await supabase.from('processed_news')
-      .select('status, error:metadata->>error')
+      .select('status, created_at, error:metadata->>error, failed_at:metadata->>failedAt, cid:content->>id')
       .eq('id', articleId).eq('user_id', userId)
       .abortSignal(timeoutAfter(ARTICLE_READ_TIMEOUT_MS))
       .maybeSingle();
@@ -905,20 +922,26 @@ async function watchArticleRow(userId: string, articleId: string): Promise<Artic
       continue;
     }
     misses = 0;
-    const row = data as { status: string; error: string | null } | null;
+    const row = data as { status: string; created_at: string; error: string | null; failed_at: string | null; cid: string | null } | null;
     const waited = Date.now() - started;
     if (!row) {
       if (waited > PROCESS_NO_ROW_MS) throw new Error('process-article never started');
       continue;
     }
-    if (row.status === 'failed') throw new ArticleJobError(row.error || 'process-article failed');
-    if (row.status === 'pending') {
-      if (waited > PROCESS_DEAD_MS) throw new ArticleJobError('process-article timed out');
-      continue;
+    const hasContent = !!row.cid;
+    const stamped = Date.parse(row.failed_at ?? row.created_at);
+    const thisRun = since === undefined || stamped > since - CLOCK_SLACK_MS;
+    if (row.status === 'failed' && thisRun) throw new ArticleJobError(row.error || 'process-article failed');
+    if (row.status !== 'failed' && row.status !== 'pending' && hasContent) {
+      const blocks = (await fetchProcessedArticleRemote(articleId, userId))?.blocks;
+      if (blocks?.length) return blocks;
     }
-    const blocks = (await fetchProcessedArticleRemote(articleId, userId))?.blocks;
-    if (blocks?.length) return blocks;
-    throw new ArticleJobError(`article ${articleId} is ${row.status} with no content`);
+    // Pending, or an older row this run hasn't replaced yet.
+    if (waited > PROCESS_DEAD_MS) {
+      throw new ArticleJobError(row.status === 'pending' || !thisRun
+        ? 'process-article timed out'
+        : `article ${articleId} is ${row.status} with no content`);
+    }
   }
 }
 
