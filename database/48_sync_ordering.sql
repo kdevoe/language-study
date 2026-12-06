@@ -9,9 +9,10 @@
 --     • Grade, schedule, intake and the chosen marker change only with a newer
 --       `schedule_updated_at` (the client sends the time of the grade or review),
 --       or a newer last_reviewed_at (what the app before this change sends).
---       A write without one (reading a word, the reconcile push) can still fill a
---       row that was never graded, promote a queued word, set a chosen marker
---       that wasn't set, or give a row its first intake status.
+--       A write without one (reading a word, the reconcile push, a promotion)
+--       can still fill a row that was never graded, give a never-scheduled row
+--       its first schedule, promote a queued word, set a chosen marker that
+--       wasn't set, or give a row its first intake status.
 --     • Exposure merges: times_seen and last_seen_at only go up; streak follows
 --       the newer last_seen_at.
 --   user_kanji_progress, grammar_cards
@@ -70,8 +71,11 @@ begin
   if newer then
     new.schedule_updated_at := new_clock;
   end if;
-  -- A never-graded row takes a grade from anyone.
-  if not newer and old.schedule_updated_at is null and old.stability is null and old.difficulty is null then
+  -- A never-graded row takes a grade from anyone, and a never-scheduled one its
+  -- first schedule (a promotion, which carries no clock: a device that hadn't
+  -- pulled could otherwise promote over a word the other one already reviewed).
+  if not newer and old.stability is null
+     and ((old.schedule_updated_at is null and old.difficulty is null) or new.stability is not null) then
     newer := true;
   end if;
 

@@ -1029,10 +1029,6 @@ function srsColumns(p: SrsSyncFields): Record<string, unknown> {
   return cols;
 }
 
-/** Told the clock of each grade or schedule change sent, so the local word carries it (store.ts). */
-let scheduleClock: ((wordId: string, ts: number) => void) | null = null;
-export function onScheduleClock(fn: (wordId: string, ts: number) => void): void { scheduleClock = fn; }
-
 export async function upsertWordProgressToSupabase(
   userId: string,
   wordId: string,
@@ -1068,7 +1064,6 @@ export async function upsertWordProgressToSupabase(
       : {}),
     ...(progress.scheduleTs !== undefined ? { schedule_updated_at: new Date(progress.scheduleTs).toISOString() } : {}),
   };
-  if (progress.scheduleTs !== undefined) scheduleClock?.(wordId, progress.scheduleTs);
   // Through the outbox: a dropped write here loses a grade silently (a card rated
   // Again stayed unscheduled server-side and vanished on the next rehydrate), so a
   // network failure queues it until the connection is back.
@@ -1181,7 +1176,7 @@ export async function pushWordSchedules(
 ) {
   const rows = words.filter(({ wordId }) => wordId).map(({ wordId, w }) => {
     const seen = Number.isFinite(w.lastSeenTs) && w.lastSeenTs > 0 ? w.lastSeenTs : Date.now();
-    const clock = w.scheduleTs ?? w.lastReviewedTs ?? seen;
+    const clock = Math.max(w.scheduleTs ?? 0, w.lastReviewedTs ?? 0) || seen;
     return {
       user_id: userId,
       word_id: wordId,
@@ -1198,7 +1193,7 @@ export async function pushWordSchedules(
       reps: w.reps ?? 0,
       lapses: w.lapses ?? 0,
       srs_status: w.srsStatus ?? null,
-      intake_status: w.intakeStatus ?? 'active',
+      intake_status: 'active', // only active words are re-sent (store.ts)
       promoted_at: w.promotedTs == null ? null : new Date(w.promotedTs).toISOString(),
       schedule_updated_at: new Date(clock).toISOString(),
     };

@@ -808,6 +808,7 @@ export const useAppStore = create<AppState>()(
 
           const updatedWord: WordData = {
             ...current,
+            scheduleTs: now, // this grade's clock (database/48), set with the grade
             ...(refund ? { promotedTs: null } : {}),
             difficulty,
             mastery,
@@ -827,7 +828,7 @@ export const useAppStore = create<AppState>()(
             if (uid && updatedWord.jmdictEntryId) {
               import('./api').then(m => {
                 m.upsertWordProgressToSupabase(uid, updatedWord.jmdictEntryId!, {
-                  scheduleTs: Date.now(), // a grade or schedule change (database/48)
+                  scheduleTs: updatedWord.scheduleTs!, // a grade or schedule change (database/48)
                   mastery: updatedWord.mastery,
                   difficulty,
                   timesSeen: updatedWord.timesSeen,
@@ -922,14 +923,14 @@ export const useAppStore = create<AppState>()(
               };
             }
           }
-          const updatedWord: WordData = { ...base, mastery: level, difficulty, lastAdjustedDay: today, lastAdjustReason: 'manual' };
+          const updatedWord: WordData = { ...base, mastery: level, difficulty, lastAdjustedDay: today, lastAdjustReason: 'manual', scheduleTs: now };
 
           // Sync to Supabase
           currentUserId().then((uid) => {
             if (uid && updatedWord.jmdictEntryId) {
               import('./api').then(m => {
                 m.upsertWordProgressToSupabase(uid, updatedWord.jmdictEntryId!, {
-                  scheduleTs: Date.now(), // a grade or schedule change (database/48)
+                  scheduleTs: updatedWord.scheduleTs!, // a grade or schedule change (database/48)
                   mastery: updatedWord.mastery,
                   difficulty,
                   timesSeen: updatedWord.timesSeen,
@@ -1054,7 +1055,7 @@ export const useAppStore = create<AppState>()(
             // (the tap above counts as a sighting, so "never seen" can't mark it).
             updatedWord = { ...seen, chosenTs: now, chosenBy: 'learner' };
           }
-          updatedWord = { ...updatedWord, mastery: level, difficulty, lastAdjustedDay: today, lastAdjustReason: 'manual' };
+          updatedWord = { ...updatedWord, mastery: level, difficulty, lastAdjustedDay: today, lastAdjustReason: 'manual', scheduleTs: now };
 
           // Sync — unlike setWordMastery this always writes intakeStatus: the row
           // usually doesn't exist server-side yet, so 'queued' must land too.
@@ -1062,7 +1063,7 @@ export const useAppStore = create<AppState>()(
             if (!uid) return;
             import('./api').then(m => {
               m.upsertWordProgressToSupabase(uid, key, {
-                scheduleTs: Date.now(), // a grade or schedule change (database/48)
+                scheduleTs: updatedWord.scheduleTs!, // a grade or schedule change (database/48)
                 mastery: updatedWord.mastery,
                 difficulty,
                 timesSeen: updatedWord.timesSeen,
@@ -1152,6 +1153,7 @@ export const useAppStore = create<AppState>()(
           }
           const updatedWord: WordData = {
             ...current,
+            scheduleTs: now, // this grade's clock (database/48), set with the grade
             ...(refund ? { promotedTs: null } : {}),
             difficulty,
             mastery,
@@ -1172,7 +1174,7 @@ export const useAppStore = create<AppState>()(
             if (uid && updatedWord.jmdictEntryId) {
               import('./api').then(m => {
                 m.upsertWordProgressToSupabase(uid, updatedWord.jmdictEntryId!, {
-                  scheduleTs: Date.now(), // a grade or schedule change (database/48)
+                  scheduleTs: updatedWord.scheduleTs!, // a grade or schedule change (database/48)
                   mastery: updatedWord.mastery,
                   difficulty,
                   timesSeen: updatedWord.timesSeen,
@@ -1442,8 +1444,8 @@ export const useAppStore = create<AppState>()(
               // (times seen, last seen) only grows. It used to be one rule on
               // lastSeenTs: reading a word on a device that hadn't pulled yet made its
               // stale schedule "newer" than another device's review, for good.
-              const remoteClock = remoteData.scheduleTs ?? remoteData.lastReviewedTs ?? 0;
-              const localClock = localData.scheduleTs ?? localData.lastReviewedTs ?? 0;
+              const remoteClock = Math.max(remoteData.scheduleTs ?? 0, remoteData.lastReviewedTs ?? 0);
+              const localClock = Math.max(localData.scheduleTs ?? 0, localData.lastReviewedTs ?? 0);
               const exposure = remoteData.lastSeenTs > localData.lastSeenTs
                 ? { lastSeenTs: remoteData.lastSeenTs, streak: remoteData.streak }
                 : {};
@@ -1696,9 +1698,11 @@ export const useAppStore = create<AppState>()(
         // still the newest.
         const behind = Object.entries(get().wordDatabase).filter(([key, w]) => {
           const remote = remoteProgress[w.jmdictEntryId ?? key];
-          if (!remote || w.stability == null || TOMBSTONED_WORD_IDS.has(w.jmdictEntryId ?? key)) return false;
-          const localClock = w.scheduleTs ?? w.lastReviewedTs ?? 0;
-          return localClock > (remote.scheduleTs ?? remote.lastReviewedTs ?? 0);
+          // Active words only: a queued one's intake belongs to the server's daily
+          // promotion, which a re-send could undo.
+          if (!remote || w.stability == null || w.intakeStatus !== 'active' || TOMBSTONED_WORD_IDS.has(w.jmdictEntryId ?? key)) return false;
+          const localClock = Math.max(w.scheduleTs ?? 0, w.lastReviewedTs ?? 0);
+          return localClock > Math.max(remote.scheduleTs ?? 0, remote.lastReviewedTs ?? 0);
         });
         if (behind.length > 0) {
           const { pushWordSchedules } = await import('./api');
@@ -2092,7 +2096,6 @@ export const useAppStore = create<AppState>()(
           for (const w of toSync) {
             if (!w.jmdictEntryId) continue;
             upsertWordProgressToSupabase(uid, w.jmdictEntryId, {
-              scheduleTs: Date.now(), // a grade or schedule change (database/48)
               mastery: w.mastery,
               difficulty: w.difficulty ?? null,
               timesSeen: w.timesSeen,
@@ -2345,13 +2348,3 @@ export const useAppStore = create<AppState>()(
   )
 );
 
-// Each grade or schedule change sent carries its clock (api.ts); the local word
-// keeps it, so the next pull can tell whether the server's copy is newer.
-void import('./api').then((m) => m.onScheduleClock((wordId, ts) => {
-  useAppStore.setState((state) => {
-    const key = state.wordDatabase[wordId] ? wordId
-      : Object.keys(state.wordDatabase).find((k) => state.wordDatabase[k].jmdictEntryId === wordId);
-    if (!key) return {};
-    return { wordDatabase: { ...state.wordDatabase, [key]: { ...state.wordDatabase[key], scheduleTs: ts } } };
-  });
-}));
