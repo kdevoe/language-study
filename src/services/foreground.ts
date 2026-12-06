@@ -36,7 +36,12 @@ function timeoutSignal(input: RequestInfo | URL, init?: RequestInit): AbortSigna
   // The caller's own signal (or a Request carrying one) stands.
   if (init?.signal || (typeof Request !== 'undefined' && input instanceof Request)) return undefined;
   const ms = TIMEOUT_MS.find(([re]) => re.test(urlOf(input)))?.[1];
-  if (!ms) return undefined;
+  return ms ? timeoutAfter(ms) : undefined;
+}
+
+/** A signal that aborts after `ms`. For a query that should give up sooner
+ *  than its path's timeout: `.abortSignal(timeoutAfter(15_000))`. */
+export function timeoutAfter(ms: number): AbortSignal {
   if (typeof AbortSignal.timeout === 'function') return AbortSignal.timeout(ms);
   const ac = new AbortController();
   setTimeout(() => ac.abort(new DOMException('The request timed out.', 'TimeoutError')), ms);

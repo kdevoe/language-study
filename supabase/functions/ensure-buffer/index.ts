@@ -33,6 +33,12 @@ const RECLAIM_MIN = Number(Deno.env.get('JIT_RECLAIM_MIN') ?? 5); // stale-pendi
 // can take ~30s, and the function has a wall-clock limit).
 const MAX_REPLACEMENT_ROUNDS = 2;
 const REPLACEMENT_BUDGET_MS = 60_000;
+// A round's slots run side by side, each in its own process-article invocation
+// (its own wall clock and time budget). One after another, the second slot
+// started after a minute or more and this function's own wall clock ended it,
+// leaving the slot `pending` with no reason. Started a few seconds apart so two
+// lexicon reads don't land on the database at once.
+const SLOT_STAGGER_MS = 3_000;
 
 interface RawCard {
   id: string;
@@ -167,7 +173,8 @@ Deno.serve(async (req) => {
     // Returns the topics whose story was refused as too thin.
     const produceSlots = async (slots: { id: string; title: string }[]) => {
       const thinTopics: string[] = [];
-      for (const slot of slots) {
+      await Promise.all(slots.map(async (slot, i) => {
+        if (i > 0) await new Promise((r) => setTimeout(r, i * SLOT_STAGGER_MS));
         const card = byId.get(slot.id);
         const snippet = card?.blocks?.[0]?.content?.[0]?.text || slot.title;
         let ok = false;
@@ -212,9 +219,10 @@ Deno.serve(async (req) => {
           // Guardrail #4: failures don't revert into a deficit and don't loop — mark
           // the claimed-but-unproduced row failed (still counts toward the daily cap)
           // so the slot frees and the headline isn't retried indefinitely.
+          // process-article usually got there first, with its own reason and stage.
           await markFailed(slot.id, reason);
         }
-      }
+      }));
       return thinTopics;
     };
 

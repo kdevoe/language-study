@@ -1,7 +1,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { GoogleGenAI } from 'https://esm.sh/@google/genai';
 import { GEMINI_FLASH } from '../_shared/models.ts';
-import { geminiJsonOrClaude, isOut, markOut, providerDown } from '../_shared/llm.ts';
+import { DeadlineError, type Deadline, deadlineSignal, geminiJsonOrClaude, isAbort, isOut, markOut, msLeft, needTime, providerDown } from '../_shared/llm.ts';
 import { parseJsonObject, quickHaiku } from '../_shared/claude.ts';
 import { classifyBucket, compareByProximity, compareKnown, selectPreDueFloor, type WordSignal } from '../_shared/wordPriority.ts';
 import { buildRewritePrompt } from '../_shared/rewritePrompt.ts';
@@ -26,6 +26,32 @@ const corsHeaders = {
 // a fresh generation) with exponential backoff before giving up.
 const REWRITE_MAX_ATTEMPTS = 3;
 const REWRITE_BACKOFF_MS = [500, 1000, 2000];
+
+// ── Time budget ──────────────────────────────────────────────────────────────
+// The platform kills a function at 150s of wall clock (546), and a killed run
+// leaves its row `pending` with no reason. Three rewrite tries plus a Sonnet
+// fallback could run past that. So each run has a budget: every provider call
+// aborts when it's spent, a retry or the fallback isn't started without room to
+// finish, and the run fails with a reason (metadata.error) instead of dying.
+// ハルカ's part 1s took 92–139s from claim to save in production (Dec 2026), each
+// on its first attempt, so one generation is capped only by the budget itself.
+// metadata.timings records each stage, to tune these from data.
+const JOB_BUDGET_MS = 140_000;
+const REWRITE_RETRY_MIN_MS = 35_000;  // don't start another try with less than this left
+const REWRITE_START_MIN_MS = 40_000;  // nor the first one
+const FALLBACK_MIN_MS = 50_000;       // Sonnet writing a whole article
+const CONCEPTS_TIMEOUT_MS = 15_000;   // optional: the article goes on without them
+const LEXICON_WAIT_MS = 25_000;       // optional: falls back to the concept clusters
+const VOCAB_RPC_TIMEOUT_MS = 6_000;   // jmdict_vocab_candidates, per concept
+const CONTINUITY_TIMEOUT_MS = 30_000;
+
+// ── Tapped news articles ─────────────────────────────────────────────────────
+// A tap claims the row as `pending`, answers 202, and a service-role self-call
+// writes the article in its own invocation (its own wall clock); the app polls
+// the row. Taps are counted (metadata.origin 'tap') against a generous daily cap
+// (CLAUDE.md › Cost and abuse); the buffer and the overnight refill have theirs.
+const TAP_DAILY_CAP = 30;
+const NEWS_PENDING_FRESH_MS = 3 * 60_000; // a younger pending row = a run is under way
 
 /** A generation that parsed as JSON but doesn't have the shape the client can
  *  render. Retried like truncated JSON — a fresh generation usually fixes it. */
@@ -89,6 +115,8 @@ function scrubLinks(blocks: unknown[]): number {
 /** True for the transient upstream failures worth retrying: LLM rate-limit /
  *  overload / 5xx, and malformed-JSON (empty or truncated) generations. */
 function isTransientLlmError(err: unknown): boolean {
+  if (err instanceof DeadlineError) return false; // the budget's spent: no retry
+  if (isAbort(err)) return true; // one call ran past its share of the budget
   if (err instanceof SyntaxError) return true; // truncated/empty JSON → regenerate
   if (err instanceof BlockValidationError) return true; // parsed but unrenderable → regenerate
   const status = (err as { status?: number; code?: number })?.status
@@ -117,13 +145,19 @@ interface RewriteUsage {
  *  sometimes stops early: 2 of 5 paragraphs from a full 4.6k source, 2026-10-18);
  *  if every attempt is short, the longest one is kept rather than failing. */
 async function runRewriteWithRetry(
-  ai: GoogleGenAI, prompt: string, minParagraphs = 1, minChars = 0,
+  ai: GoogleGenAI, prompt: string, minParagraphs = 1, minChars = 0, deadline?: Deadline,
 ): Promise<{ blocks: any; usage: RewriteUsage }> {
   let lastErr: unknown;
   let best: { blocks: any; usage: RewriteUsage; chars: number } | null = null;
   for (let attempt = 0; attempt < REWRITE_MAX_ATTEMPTS; attempt++) {
+    // No room for another try: keep a short rewrite if there is one, else fail with the reason.
+    if (attempt > 0 && msLeft(deadline) < REWRITE_RETRY_MIN_MS) {
+      if (best) break;
+      const why = lastErr instanceof Error ? lastErr.message : String(lastErr ?? 'short rewrites');
+      throw new DeadlineError(`out of time after ${attempt} attempt(s): ${why.slice(0, 200)}`);
+    }
     try {
-      const result = await geminiJson(ai, prompt);
+      const result = await geminiJson(ai, prompt, 32000, deadline);
       const rawText = result.text
         .replace(/^```(json)?[\s\n]*/i, '')
         .replace(/[\s\n]*```$/i, '')
@@ -154,6 +188,7 @@ async function runRewriteWithRetry(
       if (attempt === REWRITE_MAX_ATTEMPTS - 1) break;
       continue;
     } catch (err) {
+      if (err instanceof DeadlineError) { if (best) break; throw err; }
       lastErr = err;
       const transient = isTransientLlmError(err);
       console.warn(
@@ -161,7 +196,8 @@ async function runRewriteWithRetry(
         err instanceof Error ? err.message : err,
       );
       // Gemini still overloaded on the last attempt: one more, on Claude.
-      if (attempt === REWRITE_MAX_ATTEMPTS - 1 && !best && !isOut('gemini') && providerDown(err)) {
+      if (attempt === REWRITE_MAX_ATTEMPTS - 1 && !best && !isOut('gemini') && providerDown(err)
+        && msLeft(deadline) >= FALLBACK_MIN_MS) {
         markOut('gemini', err);
         attempt--;
         continue;
@@ -179,19 +215,20 @@ async function runRewriteWithRetry(
 
 /** One JSON generation on Gemini, or on Claude when Gemini is out (credits ran
  *  out on 2026-10-24 and every article failed). Same prompt either way. */
-function geminiJson(ai: GoogleGenAI, prompt: string, maxTokens = 32000) {
+function geminiJson(ai: GoogleGenAI, prompt: string, maxTokens = 32000, deadline?: Deadline, capMs?: number) {
   return geminiJsonOrClaude(async () => {
+    const abortSignal = deadlineSignal(deadline, capMs);
     const result = await ai.models.generateContent({
       model: GEMINI_FLASH,
       contents: prompt,
-      config: { responseMimeType: 'application/json' },
+      config: { responseMimeType: 'application/json', ...(abortSignal ? { abortSignal } : {}) },
     });
     const meta = result.usageMetadata;
     return {
       text: result.text ?? '',
       usage: { model: GEMINI_FLASH, inputTokens: meta?.promptTokenCount ?? null, outputTokens: meta?.candidatesTokenCount ?? null },
     };
-  }, prompt, maxTokens);
+  }, prompt, maxTokens, deadline);
 }
 
 // ── Opportunistic full-text extraction ──────────────────────────────────────
@@ -352,7 +389,7 @@ interface Continuity {
 }
 
 async function extractContinuity(
-  ai: GoogleGenAI, prevPartText: string, existing: Continuity,
+  ai: GoogleGenAI, prevPartText: string, existing: Continuity, deadline?: Deadline,
 ): Promise<Continuity | null> {
   const prompt = `You maintain continuity for a serialized Japanese adaptation of an English work. Below is the Japanese text of the part the reader just finished, plus the proper-noun map accumulated so far. Return ONLY JSON of this exact shape:
 {"summary_ja":"前の部の内容の2〜3文の日本語要約","proper_nouns":{"English name":"日本語表記"},"style_note":"one short line: register/tone (e.g. です/ます調、エッセイ調)"}
@@ -366,7 +403,7 @@ ${fence('part', prevPartText.slice(0, 8000))}
 
 ${dataRule(['part'])}`;
   try {
-    const result = await geminiJson(ai, prompt, 4000);
+    const result = await geminiJson(ai, prompt, 4000, deadline, CONTINUITY_TIMEOUT_MS);
     const parsed = JSON.parse(result.text.replace(/^```(json)?[\s\n]*/i, '').replace(/[\s\n]*```$/i, '').trim());
     return {
       summaryJa: typeof parsed.summary_ja === 'string' ? parsed.summary_ja : undefined,
@@ -542,7 +579,7 @@ function normalizeConcepts(raw: unknown): Concept[] {
 //             vocabulary that makes articles hard and that the old noun-only extractor
 //             threw away). Each concept carries sense-appropriate English synonyms.
 async function extractConcepts(
-  title: string, snippet: string,
+  title: string, snippet: string, signal?: AbortSignal,
 ): Promise<{ topics: Concept[]; actions: Concept[] }> {
   const prompt = `You are preparing vocabulary for a Japanese news rewrite. From this English news article, extract its key CONCEPTS in two groups. For each concept give up to ${MAX_SYNONYMS_PER_CONCEPT} common English synonyms, chosen for THIS article's sense (e.g. "fine" meaning a monetary penalty → "penalty, forfeit"; NOT "healthy, delicate").
 
@@ -559,7 +596,7 @@ ${fence('snippet', snippet)}
 ${dataRule(['title', 'snippet'])}`;
 
   // deno-lint-ignore no-explicit-any
-  const parsed = parseJsonObject<any>(await quickHaiku(prompt, 2048));
+  const parsed = parseJsonObject<any>(await quickHaiku(prompt, 2048, signal));
   return {
     topics: normalizeConcepts(parsed.topics),
     actions: normalizeConcepts(parsed.actions),
@@ -571,10 +608,19 @@ Deno.serve(async (req) => {
     return new Response('ok', { headers: corsHeaders });
   }
 
-  // Set by the JIT-part path so the outer catch can flip its claimed `pending`
-  // part row to `failed` (freeing the retry affordance) on any thrown error,
-  // with the reason in metadata.
+  // Set by the JIT-part and news paths so the outer catch can flip the claimed
+  // `pending` row to `failed` (freeing the retry affordance) on any thrown
+  // error, with the reason and the stage it died in in metadata.
   let failClaim: ((reason?: string) => Promise<unknown>) | null = null;
+  // This run's time budget (see JOB_BUDGET_MS) and how far it got.
+  const deadline: Deadline = { at: Date.now() + JOB_BUDGET_MS, minFallbackMs: FALLBACK_MIN_MS };
+  let stage = 'request';
+  // Milliseconds per stage (source, concepts, lexicon, rewrite, save), kept in metadata.timings.
+  const timings: Record<string, number> = {};
+  const timed = async <T>(name: string, work: Promise<T>): Promise<T> => {
+    const t = Date.now();
+    try { return await work; } finally { timings[name] = Date.now() - t; }
+  };
 
   try {
     const body = await req.json();
@@ -631,11 +677,14 @@ Deno.serve(async (req) => {
     // A client whose first fetch failed on a flaky connection (an iOS PWA just
     // back from the background) used to fall through to here and overwrite a
     // good rewrite with a fresh run from the card's snippet: thinner, and paid twice.
-    if (!isImport && !isPartJit && typeof articleId === 'string' && articleId) {
-      const { data: existing } = await supabase.from('processed_news').select('status, content')
+    const isNews = !isImport && !isPartJit && typeof articleId === 'string' && articleId.length > 0;
+    let newsRow: { status: string; created_at: string } | null = null;
+    if (isNews) {
+      const { data: existing } = await supabase.from('processed_news').select('status, content, created_at')
         .eq('user_id', userId).eq('id', articleId).maybeSingle();
+      newsRow = existing;
       const content = existing?.content as { blocks?: unknown[] } | null | undefined;
-      if ((existing?.status === 'ready' || existing?.status === 'read') && content?.blocks?.length) {
+      if (['ready', 'read', 'dismissed'].includes(existing?.status ?? '') && content?.blocks?.length) {
         console.log(JSON.stringify({ fn: 'process-article', articleId, cached: true }));
         return new Response(JSON.stringify({ success: true, articleId, blocks: content.blocks, article: content, cached: true }), {
           headers: { ...corsHeaders, 'Content-Type': 'application/json' },
@@ -672,6 +721,95 @@ Deno.serve(async (req) => {
       new Response(JSON.stringify({ success: true, pending: true, ...payload }), {
         status: 202, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       });
+
+    // ── News: claim, count and (for a tap) hand off ─────────────────────────
+    // The background half of a tap: the user's call already claimed and counted it.
+    const isJob = isNews && caller.kind === 'service' && body.job === true;
+    // A user's rewrite with no article id (the Reader's last-resort path,
+    // rewriteArticleWithGemini) is a tap too: same cap, no row to claim.
+    const isNewsRewrite = !isImport && !isPartJit;
+    const tapped = (isNews && isJob) || (isNewsRewrite && caller.kind === 'user');
+    const tapCapReached = async () => {
+      const { count } = await supabase
+        .from('processed_news')
+        .select('*', { count: 'exact', head: true })
+        .eq('user_id', userId)
+        .eq('source_type', 'news')
+        .eq('metadata->>origin', 'tap')
+        .gt('created_at', new Date(Date.now() - 24 * 3600_000).toISOString());
+      return (count ?? 0) >= TAP_DAILY_CAP;
+    };
+    if (isNewsRewrite && !isNews && caller.kind === 'user' && await tapCapReached()) {
+      return jsonError(429, `Daily article limit reached (${TAP_DAILY_CAP}/day). Try again tomorrow.`, 'article_limit');
+    }
+    if (isNews) {
+      // The row's reason and stage on any failure. Only a pending row moves: a
+      // concurrent run that already saved the article keeps it.
+      failClaim = async (reason?: string) => await supabase.from('processed_news')
+        .update({
+          status: 'failed',
+          metadata: {
+            error: (reason ?? 'unknown').slice(0, 500), failed_stage: stage, failedAt: new Date().toISOString(), timings,
+            ...(tapped ? { origin: 'tap' } : {}),
+          },
+        })
+        .eq('user_id', userId).eq('id', articleId)
+        // Also a claimed row an older app marked read (or a swipe dismissed) mid-run: still no content.
+        .or('status.eq.pending,and(status.in.(read,dismissed),content.is.null)');
+    }
+    if (isNews && caller.kind === 'user') {
+      // A run is already under way (another tap, or the buffer producing this
+      // story): the app watches the row rather than starting a second one.
+      // (A pending row: this check runs only when the cached check above found no content.)
+      if (newsRow?.status === 'pending' && Date.now() - new Date(newsRow.created_at).getTime() < NEWS_PENDING_FRESH_MS) {
+        return body.background === true
+          ? accepted({ articleId })
+          : jsonError(409, 'This article is already being prepared', 'article_in_progress');
+      }
+      if (await tapCapReached()) {
+        return jsonError(429, `Daily article limit reached (${TAP_DAILY_CAP}/day). Try again tomorrow.`, 'article_limit');
+      }
+      // Claim. A placeholder row (an older app marked a card read before it was
+      // written; a swiped card's tombstone; a failed run) is taken over, and
+      // created_at restarts so the stale-pending reclaim (database/47) and the
+      // cap both see this run.
+      const { error: claimErr } = await supabase.from('processed_news').upsert({
+        id: articleId,
+        user_id: userId,
+        title,
+        status: 'pending',
+        source_type: 'news',
+        created_at: new Date().toISOString(),
+        metadata: { origin: 'tap' },
+      }, { onConflict: 'user_id,id' });
+      if (claimErr) {
+        console.error('[process-article] news claim failed:', claimErr);
+        return jsonError(500, claimErr.message, 'server_error');
+      }
+      if (body.background === true) {
+        // Same request, from the service role, in a fresh invocation. If that
+        // invocation dies without writing its row (546 at the wall clock), say so here.
+        const run = fetch(`${supabaseUrl}/functions/v1/process-article`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${supabaseKey}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...body, userId, background: false, job: true }),
+        })
+          .then(async (res) => {
+            if (res.ok) return;
+            const text = (await res.text()).slice(0, 200);
+            console.warn(`[process-article] job ${articleId} returned ${res.status}: ${text}`);
+            stage = 'job';
+            await failClaim?.(`job ${res.status}${res.status === 546 ? ' (wall clock)' : ''}: ${text}`);
+          })
+          .catch(async (e) => {
+            console.error(`[process-article] job ${articleId} failed to start:`, e);
+            stage = 'job';
+            await failClaim?.(`job failed to start: ${e instanceof Error ? e.message : String(e)}`).catch(() => {});
+          });
+        if (typeof EdgeRuntime !== 'undefined') EdgeRuntime.waitUntil(run);
+        return accepted({ articleId });
+      }
+    }
 
     if (isPartJit && body.background === true) {
       const { data: owned } = await supabase
@@ -830,9 +968,12 @@ Deno.serve(async (req) => {
         source_type: workRow.source_type,
         work_id: workRow.id,
         part_index: jitPartIndex,
+        // A retry reuses the failed row: restart its clock, or the fresh-pending
+        // check above and the stale-pending reclaim (database/47) see an old claim.
+        created_at: new Date().toISOString(),
       }, { onConflict: 'user_id,id' });
-      failClaim = (reason?: string) => supabase.from('processed_news')
-        .update({ status: 'failed', metadata: { error: (reason ?? 'unknown').slice(0, 500), failedAt: new Date().toISOString() } })
+      failClaim = async (reason?: string) => await supabase.from('processed_news')
+        .update({ status: 'failed', metadata: { error: (reason ?? 'unknown').slice(0, 500), failed_stage: stage, failedAt: new Date().toISOString(), timings } })
         .eq('user_id', userId).eq('id', partId);
 
       jitWork = { id: workRow.id, title: workRow.title, source_type: workRow.source_type };
@@ -855,7 +996,8 @@ Deno.serve(async (req) => {
         .filter((b) => b.type === 'paragraph' && typeof b.text === 'string')
         .map((b) => b.text)
         .join('\n');
-      continuity = (prevText ? await extractContinuity(ai, prevText, stored) : null) ?? stored;
+      stage = 'continuity';
+      continuity = (prevText ? await extractContinuity(ai, prevText, stored, deadline) : null) ?? stored;
     }
 
     // An import returned above once part 1 was handed off, so long-form here is a part.
@@ -867,9 +1009,10 @@ Deno.serve(async (req) => {
     let sourceText = isLongform ? importChunks![partIndexNum - 1] : (snippet ?? '');
     let sourceChars = sourceText.length;
     let fullBody = isLongform;
+    stage = 'source';
     if (!isLongform && Array.isArray(sources) && sources.length > 0) {
       try {
-        const built = await buildSourceBlock(sources as SourceRef[], jinaKey);
+        const built = await timed('source', buildSourceBlock(sources as SourceRef[], jinaKey));
         if (built.text) {
           sourceText = built.text;
           sourceChars = built.chars;
@@ -886,12 +1029,15 @@ Deno.serve(async (req) => {
 
     if (requireFull && !isLongform && sourceKind !== 'full') {
       console.log(JSON.stringify({ fn: 'process-article', skipped: 'thin_source', articleId, sourceKind, sourceChars, sourceUrls }));
+      // ensure-buffer marks its own slot; a user who asked for this leaves a claimed row behind.
+      if (failClaim) await failClaim(`thin_source: ${sourceKind}, ${sourceChars} chars`).catch(() => {});
       return new Response(JSON.stringify({ error: 'source too thin', errorKind: 'thin_source', sourceKind, sourceChars }), {
         status: 422, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       });
     }
 
     // 1. Fetch user preferences
+    stage = 'vocab';
     const { data: prefs } = await supabase
       .from('user_preferences')
       .select('*')
@@ -930,7 +1076,7 @@ Deno.serve(async (req) => {
     // fallback. Never rejects: failure degrades to concept-less behavior
     // (topic-independent floor, no clusters).
     const conceptsPromise: Promise<{ topics: Concept[]; actions: Concept[] } | null> =
-      extractConcepts(title, sourceText.slice(0, 2000))
+      timed('concepts', extractConcepts(title, sourceText.slice(0, 2000), deadlineSignal(deadline, CONCEPTS_TIMEOUT_MS)))
         .catch((e) => {
           console.warn('[process-article] concept extraction failed (continuing without):', e instanceof Error ? e.message : e);
           return null;
@@ -950,12 +1096,23 @@ Deno.serve(async (req) => {
       return [];
     });
     let lexicon: { words: string[] } | undefined;
+    // Stored per user (readerVocab, database/47); a live build when it's missing.
+    // A build still going after LEXICON_WAIT_MS means the database is struggling:
+    // go on without it, and without the cluster fallback's queries either (the
+    // build keeps running, and more load is the last thing the instance needs).
+    let lexiconSlow = false;
     try {
-      const words = await buildLexicon(supabase, userId);
+      const words = await timed('lexicon', Promise.race([
+        buildLexicon(supabase, userId),
+        new Promise<never>((_, reject) => setTimeout(() => {
+          lexiconSlow = true;
+          reject(new Error(`lexicon not ready after ${LEXICON_WAIT_MS / 1000}s`));
+        }, LEXICON_WAIT_MS)),
+      ]));
       if (words.length >= LEXICON_MIN_WORDS) lexicon = { words };
       console.log(`[process-article] Lexicon: ${words.length} allowed word(s)${lexicon ? '' : ` — below floor ${LEXICON_MIN_WORDS}, falling back to clusters`}`);
     } catch (lexErr) {
-      console.error('[process-article] Lexicon build failed (falling back to clusters):', lexErr);
+      console.error(`[process-article] Lexicon ${lexiconSlow ? 'too slow (no clusters either)' : 'build failed (falling back to clusters)'}:`, lexErr);
     }
     const targetWords = (await targetsPromise).map((t) => t.word);
     if (targetWords.length) console.log(`[process-article] Target words: ${targetWords.join(', ')}`);
@@ -1096,17 +1253,18 @@ Deno.serve(async (req) => {
     const newPalette: string[] = [];
     let vocabTargets: string[] = []; // legacy: kept for vocab_mode prompt back-compat
     const clusters: { concept: string; words: string[] }[] = [];
-    if (!lexicon) try {
+    if (!lexicon && !lexiconSlow) try {
       if (concepts.length > 0) {
         // One RPC per concept (parallel) reusing the existing candidate function unchanged
         // (no migration). Modest per-concept cap — we only surface a few words per cluster.
         const perConcept = await Promise.all(concepts.map(async (c) => {
           const patterns = [c.concept, ...c.synonyms].map((k) => `%${k}%`);
+          // Seconds each on this database (7s at worst): bounded, and a slow one just leaves its cluster empty.
           const { data, error } = await supabase.rpc('jmdict_vocab_candidates', {
             keywords: patterns,
             user_jlpt: jlptLevel,
             max_results: 40,
-          });
+          }).abortSignal(deadlineSignal(deadline, VOCAB_RPC_TIMEOUT_MS)!);
           if (error) {
             console.warn(`[process-article] cluster query failed for «${c.concept}»:`, error.message);
             return { concept: c.concept, candidates: [] as any[] };
@@ -1262,7 +1420,9 @@ Deno.serve(async (req) => {
     // regenerate. From a full source that also means text: good rewrites run
     // about 110 chars a paragraph, the early stops 30-40.
     const minChars = !isLongform && sourceKind === 'full' ? targetParagraphs * 60 : 0;
-    const { blocks: rawBlocks, usage } = await runRewriteWithRetry(ai, prompt1, Math.max(1, Math.ceil(targetParagraphs * 0.6)), minChars);
+    stage = 'rewrite';
+    needTime(deadline, REWRITE_START_MIN_MS, 'the rewrite');
+    const { blocks: rawBlocks, usage } = await timed('rewrite', runRewriteWithRetry(ai, prompt1, Math.max(1, Math.ceil(targetParagraphs * 0.6)), minChars, deadline));
 
     // 1.3 (path-forward): real prompt size + token counts, per article. One
     // greppable line for the function logs, and persisted into metadata below
@@ -1307,6 +1467,17 @@ Deno.serve(async (req) => {
       ...(workRef ? { workId: workRef.id, partIndex: partIndexNum, partCount: partCountNum } : {}),
     };
 
+    stage = 'save';
+    // A swipe while this was being written (pending → dismissed) stands.
+    let savedStatus = 'ready';
+    if (isNews) {
+      const { data: now } = await supabase.from('processed_news').select('status')
+        .eq('user_id', userId).eq('id', finalArticleId).maybeSingle();
+      if (now?.status === 'dismissed') savedStatus = 'dismissed';
+    }
+    // The save's own time can't go in the row it writes: the total stands in.
+    timings.total = Date.now() - (deadline.at - JOB_BUDGET_MS);
+    const saveStarted = Date.now();
     const { error: saveError } = await supabase
       .from('processed_news')
       .upsert({
@@ -1317,7 +1488,7 @@ Deno.serve(async (req) => {
         // When ensureBuffer pre-claimed a `pending` row, this upsert flips it to
         // `ready` (conflict target is the composite PK). On a fresh on-tap insert
         // it's `ready` from the start.
-        status: 'ready',
+        status: savedStatus,
         // Queryable fullness columns — let us aggregate "what % of articles got
         // full text vs a bare snippet" over time (see database/20_source_fullness.sql).
         source_kind: sourceKind,
@@ -1328,6 +1499,9 @@ Deno.serve(async (req) => {
         metadata: {
           date: new Date().toISOString(),
           category,
+          // Counted against the daily tap cap.
+          ...(tapped ? { origin: 'tap' } : {}),
+          timings,
           // Where the article came from, so a fullness audit can see which
           // outlets failed extraction (database/20_source_fullness.sql).
           ...(sourceUrls.length ? { sourceUrls } : {}),
@@ -1350,6 +1524,7 @@ Deno.serve(async (req) => {
         },
       }, { onConflict: 'user_id,id' });
 
+    timings.save = Date.now() - saveStarted;
     if (saveError) {
       console.error('[process-article] Save error:', saveError);
       // The part's pending claim flips to failed so the retry affordance works.
@@ -1385,17 +1560,18 @@ Deno.serve(async (req) => {
     // copy instead of always blaming a busy server. `errorKind: 'llm_busy'` +
     // HTTP 503 → "try again in a moment"; anything else → generic failure.
     const busy = isTransientLlmError(err);
-    console.error(`[process-article] Error (busy=${busy}):`, err);
+    const outOfTime = err instanceof DeadlineError;
+    console.error(`[process-article] Error at ${stage} (busy=${busy}, outOfTime=${outOfTime}):`, err);
     // A JIT part that died mid-generation must not strand its pending claim —
     // failed frees the slot for the reader's retry affordance.
     if (failClaim) await failClaim(err instanceof Error ? err.message : String(err)).catch(() => {});
     return new Response(
       JSON.stringify({
         error: err instanceof Error ? err.message : String(err),
-        errorKind: busy ? 'llm_busy' : 'server_error',
+        errorKind: outOfTime ? 'out_of_time' : busy ? 'llm_busy' : 'server_error',
       }),
       {
-        status: busy ? 503 : 500,
+        status: busy || outOfTime ? 503 : 500,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       },
     );

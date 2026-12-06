@@ -56,32 +56,72 @@ export function pickSurface(e: EmbeddedEntry): string | null {
 // 62 articles read in October 2026, at ~14 unknown words each (N2/N1 included)
 // against ~4 with the lexicon. So: one shared build per user for a few minutes
 // (concurrent calls wait on the same promise), and retries before giving up.
+//
+// The build also sat on every tapped article's path (seconds on the Nano
+// instance, longer when it was busy). So the result is kept per user in
+// reader_lexicon (database/47): daily-prep rebuilds it overnight, and a generator
+// uses the stored copy for up to a day, minus whatever the learner has graded
+// medium/hard since (one small query), so a word they now struggle with never
+// stays allowed. A word graded easy since joins at the next rebuild. No stored
+// copy (or a stale one) means a live build, which is then stored.
 const LEXICON_TTL_MS = 10 * 60_000;
+const LEXICON_STORED_TTL_MS = 26 * 3600_000; // daily-prep's nightly rebuild, plus slack
 const LEXICON_RETRY_MS = [1000, 3000];
 const lexiconCache = new Map<string, { at: number; words: Promise<string[]> }>();
+
+/** [entry id, surface], known-first: the stored form, so later gradings can be subtracted. */
+type LexiconEntry = [string, string];
 
 /** The reader's known lexicon, known-first: cached per user, retried. Throws if every attempt fails. */
 export function buildLexicon(supabase: SupabaseClient, userId: string): Promise<string[]> {
   const hit = lexiconCache.get(userId);
   if (hit && Date.now() - hit.at < LEXICON_TTL_MS) return hit.words;
   const words = (async () => {
-    for (let attempt = 0; ; attempt++) {
-      try {
-        return await buildLexiconOnce(supabase, userId);
-      } catch (e) {
-        if (attempt >= LEXICON_RETRY_MS.length) throw e;
-        console.warn(`[lexicon] build attempt ${attempt + 1} failed, retrying:`, e instanceof Error ? e.message : JSON.stringify(e));
-        await new Promise((r) => setTimeout(r, LEXICON_RETRY_MS[attempt]));
-      }
-    }
+    const stored = await storedLexicon(supabase, userId).catch((e) => {
+      console.warn('[lexicon] stored copy unavailable, building:', e instanceof Error ? e.message : JSON.stringify(e));
+      return null;
+    });
+    if (stored) return stored;
+    return (await rebuildLexicon(supabase, userId)).map(([, w]) => w);
   })();
   lexiconCache.set(userId, { at: Date.now(), words });
   words.catch(() => { if (lexiconCache.get(userId)?.words === words) lexiconCache.delete(userId); });
   return words;
 }
 
+/** Build the lexicon live (retried) and store it. daily-prep calls this overnight. */
+export async function rebuildLexicon(supabase: SupabaseClient, userId: string): Promise<LexiconEntry[]> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const entries = await buildLexiconOnce(supabase, userId);
+      const { error } = await supabase.from('reader_lexicon')
+        .upsert({ user_id: userId, entries, built_at: new Date().toISOString() }, { onConflict: 'user_id' });
+      if (error) console.warn('[lexicon] store failed (continuing):', error.message);
+      return entries;
+    } catch (e) {
+      if (attempt >= LEXICON_RETRY_MS.length) throw e;
+      console.warn(`[lexicon] build attempt ${attempt + 1} failed, retrying:`, e instanceof Error ? e.message : JSON.stringify(e));
+      await new Promise((r) => setTimeout(r, LEXICON_RETRY_MS[attempt]));
+    }
+  }
+}
+
+/** The stored lexicon minus words now graded medium/hard; null when missing or stale. */
+async function storedLexicon(supabase: SupabaseClient, userId: string): Promise<string[] | null> {
+  const { data, error } = await supabase.from('reader_lexicon')
+    .select('entries, built_at').eq('user_id', userId).maybeSingle();
+  if (error) throw error;
+  const entries = data?.entries as LexiconEntry[] | undefined;
+  if (!Array.isArray(entries) || !entries.length) return null;
+  if (Date.now() - new Date(data!.built_at).getTime() > LEXICON_STORED_TTL_MS) return null;
+  const struggling = new Set((await fetchAllRows<{ word_id: string }>((from, to) =>
+    supabase.from('user_word_progress').select('word_id').eq('user_id', userId)
+      .in('mastery_level', ['medium', 'hard']).range(from, to))).map((r) => r.word_id));
+  return entries.filter(([id]) => !struggling.has(id)).map(([, w]) => w);
+}
+
 /** One build of the lexicon. Throws on a query error. */
-async function buildLexiconOnce(supabase: SupabaseClient, userId: string): Promise<string[]> {
+async function buildLexiconOnce(supabase: SupabaseClient, userId: string): Promise<LexiconEntry[]> {
   const [srsRows, n54Entries] = await Promise.all([
     fetchAllRows<{ word_id: string; mastery_level: string }>((from, to) =>
       supabase.from('user_word_progress').select('word_id, mastery_level').eq('user_id', userId).range(from, to)),
@@ -108,17 +148,17 @@ async function buildLexiconOnce(supabase: SupabaseClient, userId: string): Promi
     ...easyIds.map((id) => easyById.get(id) ?? n54ById.get(id)),
     ...n54Entries.filter((e) => !struggling.has(e.id)),
   ];
-  const words: string[] = [];
+  const out: LexiconEntry[] = [];
   const seen = new Set<string>();
   for (const e of ordered) {
     if (!e) continue;
     const s = pickSurface(e);
     if (!s || seen.has(s) || KATAKANA_ONLY_RE.test(s)) continue;
     seen.add(s);
-    words.push(s);
-    if (words.length >= LEXICON_MAX_WORDS) break;
+    out.push([String(e.id), s]);
+    if (out.length >= LEXICON_MAX_WORDS) break;
   }
-  return words;
+  return out;
 }
 
 export interface ReviewWord {

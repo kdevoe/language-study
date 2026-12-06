@@ -49,6 +49,46 @@ export function markOut(p: 'gemini' | 'claude', err: unknown) {
 
 export interface FallbackUsage { model: string; inputTokens: number | null; outputTokens: number | null }
 
+/** A job's time budget (process-article: the edge function's wall clock). Each
+ *  provider call gets a signal that aborts when the budget runs out, and a
+ *  fallback that couldn't finish in what's left isn't started. Optional: callers
+ *  that pass none behave as before. */
+export interface Deadline {
+  /** Epoch ms by which the job must be done. */
+  at: number;
+  /** Don't start the other provider with less than this left (ms). */
+  minFallbackMs?: number;
+}
+
+/** The budget ran out: the job fails with this as its reason, no retry. */
+export class DeadlineError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'DeadlineError';
+  }
+}
+
+export const msLeft = (d?: Deadline) => (d ? d.at - Date.now() : Infinity);
+
+/** A signal that aborts when the deadline passes (none without a deadline). */
+export function deadlineSignal(d?: Deadline, capMs?: number): AbortSignal | undefined {
+  if (!d) return capMs ? AbortSignal.timeout(capMs) : undefined;
+  const left = Math.max(1, msLeft(d));
+  return AbortSignal.timeout(capMs ? Math.min(left, capMs) : left);
+}
+
+/** Throw a DeadlineError unless at least `needMs` is left for the next step. */
+export function needTime(d: Deadline | undefined, needMs: number, what: string) {
+  if (msLeft(d) < needMs) throw new DeadlineError(`out of time before ${what} (${Math.round(Math.max(0, msLeft(d)) / 1000)}s left)`);
+}
+
+/** An aborted or timed-out provider call (our own signal, not the provider's error). */
+export function isAbort(err: unknown): boolean {
+  const name = (err as { name?: string })?.name ?? '';
+  return name === 'AbortError' || name === 'TimeoutError' || name === 'APIUserAbortError'
+    || /aborted|timed out/i.test(err instanceof Error ? err.message : String(err));
+}
+
 /**
  * A Gemini JSON job with Claude behind it. `gemini` makes the primary call; if
  * Gemini is out (or marked out), the same prompt goes to Claude. A transient
@@ -56,7 +96,7 @@ export interface FallbackUsage { model: string; inputTokens: number | null; outp
  * `markOut('gemini', err)` on its last attempt to get one more try on Claude.
  */
 export async function geminiJsonOrClaude(
-  gemini: () => Promise<{ text: string; usage: FallbackUsage }>, prompt: string, maxTokens: number,
+  gemini: () => Promise<{ text: string; usage: FallbackUsage }>, prompt: string, maxTokens: number, deadline?: Deadline,
 ): Promise<{ text: string; usage: FallbackUsage; fellBack: boolean }> {
   if (!isOut('gemini')) {
     try {
@@ -66,7 +106,9 @@ export async function geminiJsonOrClaude(
       markOut('gemini', err);
     }
   }
-  const r = await claudeText(`${prompt}\n\nReply with only the JSON, no prose and no code fences.`, { maxTokens });
+  // Sonnet writing a whole article takes a while: not worth starting at the end of the budget.
+  needTime(deadline, deadline?.minFallbackMs ?? 0, 'the Claude fallback');
+  const r = await claudeText(`${prompt}\n\nReply with only the JSON, no prose and no code fences.`, { maxTokens, signal: deadlineSignal(deadline) });
   return { ...r, text: jsonPart(r.text), fellBack: true };
 }
 
@@ -85,7 +127,7 @@ let anthropicClient: Anthropic | null = null;
 /** One Claude completion returning text. For Gemini-primary jobs. Called the way
  *  the rewrite eval calls Claude (scripts/eval-article-rewrite.mjs): the model's
  *  default thinking, streamed so a long answer can't trip the HTTP timeout. */
-export async function claudeText(prompt: string, opts: { maxTokens: number; model?: string; system?: string }): Promise<{ text: string; usage: FallbackUsage }> {
+export async function claudeText(prompt: string, opts: { maxTokens: number; model?: string; system?: string; signal?: AbortSignal }): Promise<{ text: string; usage: FallbackUsage }> {
   anthropicClient ??= new Anthropic();
   const model = opts.model ?? GEMINI_FALLBACK_MODEL;
   const msg = await anthropicClient.messages.stream({
@@ -93,7 +135,7 @@ export async function claudeText(prompt: string, opts: { maxTokens: number; mode
     max_tokens: opts.maxTokens,
     ...(opts.system ? { system: opts.system } : {}),
     messages: [{ role: 'user', content: prompt }],
-  }).finalMessage();
+  }, opts.signal ? { signal: opts.signal } : undefined).finalMessage();
   if (msg.stop_reason === 'refusal') throw new Error('claude fallback: declined');
   if (msg.stop_reason === 'max_tokens') throw new SyntaxError(`claude fallback cut off at max_tokens (${opts.maxTokens})`);
   const text = (msg.content ?? []).filter((b) => b.type === 'text').map((b) => (b as { text: string }).text).join('').trim();
@@ -102,7 +144,7 @@ export async function claudeText(prompt: string, opts: { maxTokens: number; mode
 }
 
 /** One Gemini completion returning text (JSON mode when asked). For Claude-primary jobs. */
-export async function geminiText(prompt: string, opts: { json?: boolean; maxTokens?: number; model?: string; system?: string } = {}): Promise<{ text: string; usage: FallbackUsage }> {
+export async function geminiText(prompt: string, opts: { json?: boolean; maxTokens?: number; model?: string; system?: string; signal?: AbortSignal } = {}): Promise<{ text: string; usage: FallbackUsage }> {
   const key = Deno.env.get('GEMINI_API_KEY');
   if (!key) throw new Error('gemini fallback: no GEMINI_API_KEY');
   const model = opts.model ?? CLAUDE_FALLBACK_MODEL;
@@ -117,6 +159,7 @@ export async function geminiText(prompt: string, opts: { json?: boolean; maxToke
         ...(opts.maxTokens ? { maxOutputTokens: opts.maxTokens } : {}),
       },
     }),
+    signal: opts.signal,
   });
   if (!res.ok) {
     const err = new Error(`gemini fallback ${res.status}: ${(await res.text()).slice(0, 300)}`) as Error & { status: number };
