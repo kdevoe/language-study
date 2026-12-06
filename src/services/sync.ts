@@ -1,72 +1,169 @@
 // The one way the app pulls progress from the server: queued writes go up
 // first, then words, kanji and grammar come down side by side, then today's
-// new kanji are added. One run at a time. Start-up, coming back to the app and
-// an 'online' event each used to start their own, and a token refresh re-ran
-// the whole start-up chain, so one resume on a slow server could fire three
-// full pulls at once (2026-12-05).
+// new kanji are added. Start-up, coming back to the app and an 'online' event
+// each used to start their own, and a token refresh re-ran the whole start-up
+// chain, so one resume on a slow server could fire three full pulls at once
+// (2026-12-05).
+//
+// Each pull runs one at a time, and a call made while one runs gets a fresh run
+// once it ends: joining the run in flight instead hands back data read before
+// the call. On Dec 6 the iPad's first sync (a slow full word pull) read its kanji
+// at 05:58; coming back to the app joined that run, so kanji the iPhone graded at
+// 06:01 stayed due on the iPad. Kanji and grammar also no longer wait for words.
+//
+// Every step has a time limit. A step that never settles (iOS can leave a
+// request or an IndexedDB call hanging after it suspends the app) is reported
+// and let go, so it can't hold every later sync behind it.
 
 import { flushOutbox } from './outbox';
 import { useAppStore } from './store';
-import { useKanjiStore } from './kanjiStore';
+import { buildKanjiDeck, useKanjiStore } from './kanjiStore';
 import { useGrammarStore } from './grammarStore';
-import { reportFailure } from './failures';
+import { reportFailure, reportSync } from './failures';
 
-let inFlight: { uid: string; run: Promise<boolean> } | null = null;
-let lastDone = 0;
-/** A start-up asked to promote while another sync was running: done once that one ends. */
-let promoteAfter: string | null = null;
+const FLUSH_MS = 30_000;
+const QUICK_MS = 60_000;
+/** A daily full word pull reads every row and may fetch dictionary details. */
+const WORDS_MS = 4 * 60_000;
+/**
+ * How long a word pull counts as running, for the next call to wait on it rather
+ * than start another. Longer than WORDS_MS: a slow first full pull, past its time
+ * limit but still working, shouldn't get a second full pull beside it on a server
+ * already slow. Under store.ts's own limit, so a run started here never rejoins
+ * the stuck one there.
+ */
+const WORDS_STALE_MS = 10 * 60_000;
+
+const TIMED_OUT = Symbol('timed out');
+
+/** `p`, or TIMED_OUT after `ms` (p keeps running; its result is dropped). */
+function within<T>(p: Promise<T>, ms: number): Promise<T | typeof TIMED_OUT> {
+  let timer: ReturnType<typeof setTimeout>;
+  return Promise.race([
+    p.finally(() => clearTimeout(timer)),
+    new Promise<typeof TIMED_OUT>((resolve) => { timer = setTimeout(() => resolve(TIMED_OUT), ms); }),
+  ]);
+}
 
 /**
- * Push queued writes, then pull everything. Resolves true when the word sync
- * succeeded. A call while one runs gets that run; with `minGapMs`, a call soon
- * after the last one finished is skipped (resolving true).
+ * One run of `fn` per user at a time. A call while one runs gets the next run,
+ * started when the current one ends (calls meanwhile share that next run). A run
+ * older than `staleMs` no longer counts as running: one that never settles would
+ * otherwise hold every later run behind it.
  */
-export function syncAll(uid: string, opts: { promote?: boolean; minGapMs?: number } = {}): Promise<boolean> {
-  if (inFlight?.uid === uid) {
-    if (!opts.promote) return inFlight.run;
-    // Joining a run that wasn't going to promote: promote once it's done (and only
-    // if its word pull worked).
-    promoteAfter = uid;
-    return inFlight.run.then(async (ok) => {
-      if (ok && promoteAfter === uid) {
-        promoteAfter = null;
-        try { await useAppStore.getState().promoteIntakeQueue(Date.now()); } catch (e) { console.warn('[sync] intake promotion failed:', e); }
-      }
-      return ok;
+function oneAtATime<T>(fn: (uid: string) => Promise<T>, staleMs: number) {
+  let current: { uid: string; run: Promise<T>; at: number } | null = null;
+  let next: { uid: string; run: Promise<T> } | null = null;
+  const running = (uid: string) => current?.uid === uid && Date.now() - current.at < staleMs;
+  const start = (uid: string): Promise<T> => {
+    const run = fn(uid).finally(() => { if (current?.run === run) current = null; });
+    current = { uid, run, at: Date.now() };
+    return run;
+  };
+  return {
+    run(uid: string): Promise<T> {
+      if (!running(uid)) return start(uid);
+      if (next?.uid === uid) return next.run;
+      const waitFor = current!.run.then(() => undefined, () => undefined);
+      const after: Promise<T> = within(waitFor, staleMs - (Date.now() - current!.at)).then(() => {
+        if (next?.run === after) next = null;
+        return start(uid);
+      });
+      next = { uid, run: after };
+      return after;
+    },
+    busy: running,
+    /** How long a call now would wait for the run in flight, at most. */
+    waitLeft: (uid: string) => (running(uid) ? staleMs - (Date.now() - current!.at) : 0),
+  };
+}
+
+type Step<T> = { ok: boolean; ms: number; value?: T; timedOut?: boolean };
+
+/** Run a step under its time limit; a throw or a timeout is a failed step, reported. */
+async function step<T>(name: string, p: Promise<T>, ms: number): Promise<Step<T>> {
+  const t0 = Date.now();
+  try {
+    const got = await within(p, ms);
+    if (got === TIMED_OUT) {
+      reportFailure('sync_stalled', { step: name, ms });
+      return { ok: false, ms: Date.now() - t0, timedOut: true };
+    }
+    return { ok: true, ms: Date.now() - t0, value: got };
+  } catch (e) {
+    console.warn(`[sync] ${name} failed:`, e);
+    reportFailure('sync_failed', { what: name, error: String(e).slice(0, 300), ms: Date.now() - t0 });
+    return { ok: false, ms: Date.now() - t0 };
+  }
+}
+
+const words = oneAtATime((uid) => useAppStore.getState().syncSrsWithSupabase(uid), WORDS_STALE_MS);
+const kanji = oneAtATime((uid) => useKanjiStore.getState().sync(uid), QUICK_MS);
+const grammar = oneAtATime((uid) => useGrammarStore.getState().sync(uid), QUICK_MS);
+const introduce = oneAtATime((uid) => useKanjiStore.getState().introduceDaily(uid, Date.now()), QUICK_MS);
+
+let lastDone = 0;
+/** A start-up asked for the daily intake promotion; done after the next good word pull. */
+let promoteFor: string | null = null;
+
+export type SyncTrigger = 'start' | 'resume' | 'online';
+
+/**
+ * Push queued writes, then pull everything. Resolves true when the word pull
+ * succeeded. With `minGapMs`, a call soon after the last sync finished is
+ * skipped (resolving true).
+ */
+export async function syncAll(
+  uid: string,
+  opts: { promote?: boolean; minGapMs?: number; trigger?: SyncTrigger } = {},
+): Promise<boolean> {
+  if (opts.promote) promoteFor = uid;
+  if (opts.minGapMs && !words.busy(uid) && Date.now() - lastDone < opts.minGapMs) return true;
+  const t0 = Date.now();
+
+  // Writes queued offline go up first, so the pulls can't overwrite them.
+  const flush = await step('flush', flushOutbox(), FLUSH_MS);
+
+  // Side by side: the kanji pull used to wait for the word pull, so a deck opened
+  // in the first seconds was built from this device's copy (Dec 2).
+  // A call that waits for a run in flight gets that wait on top of its own limit.
+  const [k, g, w] = await Promise.all([
+    step('kanji', kanji.run(uid), QUICK_MS + kanji.waitLeft(uid)),
+    step('grammar', grammar.run(uid), QUICK_MS + grammar.waitLeft(uid)),
+    step('words', words.run(uid), WORDS_MS + words.waitLeft(uid)),
+  ]);
+
+  // The daily intake promotion (#68) must see the synced queue and cap; skipped
+  // when the pull failed, so another device's batch isn't promoted twice.
+  if (w.ok && promoteFor === uid) {
+    promoteFor = null;
+    await step('promote', useAppStore.getState().promoteIntakeQueue(Date.now()), QUICK_MS);
+  }
+  // Today's new kanji wait for the word pull too: its preference pull sets
+  // rtkLevel, and introduceDaily puts the deck's level back.
+  // Only on a deck that just synced: introduced again over another device's
+  // graded rows, a new card's newer updatedAt would reset them.
+  if (k.value != null) await step('introduce', introduce.run(uid), QUICK_MS + introduce.waitLeft(uid));
+
+  lastDone = Date.now();
+  // Reported: start-up, and any sync that failed, was slow or brought something in.
+  // Not every quiet resume: these share the server's 200-a-day cap with failures.
+  const ms = Date.now() - t0;
+  const brought = (k.value?.rows ?? 0) + (w.value?.rows ?? 0) > 0;
+  if (opts.trigger === 'start' || !(flush.ok && k.ok && g.ok && w.ok) || ms > 20_000 || brought) {
+    reportSync({
+      trigger: opts.trigger ?? null,
+      ms,
+      steps: {
+        flush: flush.ok ? flush.ms : `failed ${flush.ms}`,
+        kanji: k.ok ? k.ms : `failed ${k.ms}`,
+        grammar: g.ok ? g.ms : `failed ${g.ms}`,
+        words: w.ok ? w.ms : `failed ${w.ms}`,
+      },
+      kanjiPull: k.value ?? null,
+      wordPull: w.value ?? null,
+      kanjiDue: buildKanjiDeck().length,
     });
   }
-  if (opts.minGapMs && Date.now() - lastDone < opts.minGapMs) return Promise.resolve(true);
-  const run = (async () => {
-    // Writes queued offline go up first, so the pulls can't overwrite them.
-    await flushOutbox();
-    // The kanji pull runs alongside, not after: a deck opened in the first seconds
-    // was built from this device's copy and re-asked kanji another device had
-    // graded (Dec 2).
-    const kanji = useKanjiStore.getState().sync(uid).catch((e) => console.warn('[sync] kanji failed:', e));
-    const grammar = useGrammarStore.getState().sync(uid).catch((e) => console.warn('[sync] grammar failed:', e));
-    const started = Date.now();
-    const words = useAppStore.getState().syncSrsWithSupabase(uid).then(() => true, (e) => {
-      console.warn('[sync] words failed:', e);
-      reportFailure('sync_failed', { what: 'words', error: String(e).slice(0, 300), ms: Date.now() - started });
-      return false;
-    });
-    const wordsOk = await words;
-    // The daily intake promotion (#68) must see the synced queue and cap; skipped
-    // when the pull failed, so another device's batch isn't promoted twice.
-    if (wordsOk && (opts.promote || promoteAfter === uid)) {
-      promoteAfter = null;
-      try { await useAppStore.getState().promoteIntakeQueue(Date.now()); } catch (e) { console.warn('[sync] intake promotion failed:', e); }
-    }
-    // Today's new kanji wait for the word sync too: its preference pull sets
-    // rtkLevel, and introduceDaily puts the deck's level back.
-    await kanji;
-    try { await useKanjiStore.getState().introduceDaily(uid, Date.now()); } catch (e) { console.warn('[sync] kanji intro failed:', e); }
-    await grammar;
-    return wordsOk;
-  })().finally(() => {
-    lastDone = Date.now();
-    if (inFlight?.run === run) inFlight = null;
-  });
-  inFlight = { uid, run };
-  return run;
+  return w.ok;
 }

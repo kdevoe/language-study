@@ -105,15 +105,22 @@ interface Props {
 }
 
 export function Today({ onStartReview, onOpenWork, onOpenArticle, onShowNews, onShowLibrary, onShowShows, onOpenEpisode, onShowMusic, onOpenList, onPlayList, news }: Props) {
-  // Cards due, recounted whenever the word database changes (a sync landing).
+  // Cards due, recounted whenever the word database changes (a sync landing),
+  // and on coming back to the app: cards fall due while it sits open.
+  const [shownAt, setShownAt] = useState(() => Date.now());
+  useEffect(() => {
+    const onVisible = () => { if (document.visibilityState === 'visible') setShownAt(Date.now()); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, []);
   const wordDatabase = useAppStore((s) => s.wordDatabase);
   const libraryLabel = useAdaptiveText('library');
   const grammarCards = useGrammarStore((s) => s.cards);
-  const deck = useMemo(() => buildDeck(), [wordDatabase, grammarCards]); // eslint-disable-line react-hooks/exhaustive-deps
+  const deck = useMemo(() => buildDeck(), [wordDatabase, grammarCards, shownAt]); // eslint-disable-line react-hooks/exhaustive-deps
   // With an RTK kanji deck the card shows both counts (12 単語 · 3 漢字).
   const kanjiProgress = useKanjiStore((s) => s.progress);
   const hasKanji = Object.keys(kanjiProgress).length > 0;
-  const kanjiDue = useMemo(() => buildKanjiDeck().length, [kanjiProgress]); // eslint-disable-line react-hooks/exhaustive-deps
+  const kanjiDue = useMemo(() => buildKanjiDeck(shownAt).length, [kanjiProgress, shownAt]); // eslint-disable-line react-hooks/exhaustive-deps
 
 
   const mountedRef = useRef(true);

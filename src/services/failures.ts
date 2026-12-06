@@ -11,6 +11,9 @@ import { onDrop, type Op } from './outbox';
 
 const PER_SESSION = 30;
 let sent = 0;
+/** Sync reports have their own budget, so a chatty session can't crowd out a real failure. */
+const SYNC_REPORTS_PER_SESSION = 8;
+let syncSent = 0;
 
 const device = () => {
   if (typeof navigator === 'undefined') return null;
@@ -18,13 +21,29 @@ const device = () => {
   const kind = /iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) ? 'iPad'
     : /iPhone/.test(ua) ? 'iPhone' : /Android/.test(ua) ? 'Android' : 'desktop';
   const standalone = typeof window !== 'undefined' && window.matchMedia?.('(display-mode: standalone)').matches;
-  return `${kind}${standalone ? ' app' : ' browser'}`;
+  return `${kind}${standalone ? ' app' : ' browser'} ${__BUILD__}`;
 };
 
 export function reportFailure(kind: string, detail: Record<string, unknown>): void {
-  const uid = storedSession()?.user.id;
-  if (!uid || sent >= PER_SESSION) return;
+  if (!storedSession()?.user.id || sent >= PER_SESSION) return;
   sent++;
+  write(kind, detail);
+}
+
+/**
+ * What a sync did on this device: its build, what it pulled, how long each step
+ * took, and the kanji count it ended on. Without it a device's state could only
+ * be guessed from the server ("13 due here, 15 on the iPad", 2026-12-06).
+ */
+export function reportSync(detail: Record<string, unknown>): void {
+  if (!storedSession()?.user.id || syncSent >= SYNC_REPORTS_PER_SESSION) return;
+  syncSent++;
+  write('sync', detail);
+}
+
+function write(kind: string, detail: Record<string, unknown>): void {
+  const uid = storedSession()?.user.id;
+  if (!uid) return;
   void supabase.from('app_failures')
     .insert({ user_id: uid, kind, detail, device: device() })
     .then(({ error }) => { if (error) console.warn('[failures] not logged:', error.message); }, () => {});

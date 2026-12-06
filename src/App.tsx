@@ -39,10 +39,10 @@ import { clearPack, refreshPackIfStale } from './services/offlinePack'
 import { isOffline } from './services/packStore'
 
 const DEV_MODE = import.meta.env.VITE_DEV_MODE === 'true';
-// Away this long (and this long since the last pull): re-sync progress on return.
-// A pull brings only what changed since the last one (database/48), so it's
-// cheap: switching from the iPad to the phone a minute later still shows its grades.
-const RESYNC_AWAY_MS = 60_000;
+// Away this long: re-sync progress on return. A pull brings only what changed
+// since the last one (database/48), so it's cheap: switching from the iPad to the
+// phone a moment later still shows its grades.
+const RESYNC_AWAY_MS = 15_000;
 if (DEV_MODE) console.log('%c🛠 DEV MODE ACTIVE', 'color: #4a5d23; font-weight: bold; font-size: 14px');
 
 function App() {
@@ -433,7 +433,7 @@ function App() {
       const uid = session.user.id;
       if (startedForUser.current === uid) return;
       startedForUser.current = uid;
-      syncAll(uid, { promote: true })
+      syncAll(uid, { promote: true, trigger: 'start' })
         // Warm 進捗 once the start-up syncs are done, so its first open draws at once.
         .then(() => Promise.all([loadActivity('week'), fetchJlptTotals()]))
         .catch((e) => console.warn('[app] progress warm-up failed:', e))
@@ -463,14 +463,13 @@ function App() {
     const uid = session?.user?.id;
     if (!isOnboarded || !uid) return;
     let hiddenAt = 0;
-    let lastSync = Date.now();
     const onVisibility = () => {
       if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); return; }
-      const now = Date.now();
-      if (!hiddenAt || now - hiddenAt < RESYNC_AWAY_MS || now - lastSync < RESYNC_AWAY_MS) return;
+      // No "since the last sync" gate: a sync still running when the app comes
+      // back gets a fresh one after it (sync.ts), so what changed meanwhile lands.
+      if (!hiddenAt || Date.now() - hiddenAt < RESYNC_AWAY_MS) return;
       hiddenAt = 0;
-      lastSync = now;
-      void syncAll(uid);
+      void syncAll(uid, { trigger: 'resume' });
     };
     document.addEventListener('visibilitychange', onVisibility);
     return () => document.removeEventListener('visibilitychange', onVisibility);
@@ -481,7 +480,7 @@ function App() {
       const uid = session?.user?.id;
       // A probe or the browser saying we're back: pull, unless a sync just ran or
       // start-up hasn't (start-up does its own, with the day's promotion).
-      if (uid && isOnboarded && startedForUser.current === uid) void syncAll(uid, { minGapMs: 60_000 });
+      if (uid && isOnboarded && startedForUser.current === uid) void syncAll(uid, { minGapMs: 60_000, trigger: 'online' });
     };
     // Back online or back in the app: refresh the offline pack if it's due.
     const refreshPack = () => {
