@@ -366,7 +366,7 @@ function App() {
       setSession(session);
       // Queued writes stay: they replay only under the account that made them
       // (outbox.ts), and a sign-out can be involuntary (a refresh that failed).
-      if (event === 'SIGNED_OUT') { clearListCaches(); clearCoverCache(); resetPlaylists(); forgetApproval(); void clearPack(); }
+      if (event === 'SIGNED_OUT') { clearListCaches(); clearCoverCache(); resetPlaylists(); forgetApproval(); void clearPack(); startedForUser.current = null; }
       // IMPORTANT: this callback runs while GoTrue still holds its navigator
       // auth lock. Calling another auth-dependent Supabase fn (rpc, getUser…)
       // inside it would re-enter the lock and deadlock — hanging every later
@@ -476,8 +476,9 @@ function App() {
   useEffect(() => {
     const handleOnline = () => {
       const uid = session?.user?.id;
-      // A probe or the browser saying we're back: pull, unless a sync just ran.
-      if (uid) void syncAll(uid, { minGapMs: 60_000 });
+      // A probe or the browser saying we're back: pull, unless a sync just ran or
+      // start-up hasn't (start-up does its own, with the day's promotion).
+      if (uid && isOnboarded && startedForUser.current === uid) void syncAll(uid, { minGapMs: 60_000 });
     };
     // Back online or back in the app: refresh the offline pack if it's due.
     const refreshPack = () => {
@@ -494,7 +495,7 @@ function App() {
       window.removeEventListener('online', refreshPack);
       document.removeEventListener('visibilitychange', refreshPack);
     };
-  }, [session]);
+  }, [session, isOnboarded]);
 
   // THE SENTINEL: Ensure we always have at least 5 visible articles
   useEffect(() => {
