@@ -17,7 +17,7 @@ import {
   highestHeisig, kanjiSrsState, kanjiToIntroduce, newKanjiProgress, selectKanjiDeck,
   type KanjiCard, type KanjiProgress,
 } from './kanjiDeck';
-import { fetchKanjiProgress, logKanjiReview, upsertKanjiProgress } from './kanjiApi';
+import { fetchKanjiProgressSince, logKanjiReview, upsertKanjiProgress } from './kanjiApi';
 
 interface KanjiState {
   progress: Record<string, KanjiProgress>;
@@ -27,6 +27,8 @@ interface KanjiState {
   sync: (userId: string) => Promise<void>;
   /** A pull is in flight (not persisted): the deck holds its first card until it lands. */
   syncing: boolean;
+  /** Where the last pull left off (server synced_at, ms) and when the last full one ran. */
+  cursor: { userId: string; ts: number; fullAt: number } | null;
   /** Add today's new kanji (once per calendar day, deck must already exist). */
   introduceDaily: (userId: string | null, now: number) => Promise<void>;
   review: (kanji: string, rating: Rating, thinkMs: number | null, now: number) => void;
@@ -49,24 +51,36 @@ export const useKanjiStore = create<KanjiState>()(
       progress: {},
       newKanjiPerDay: 3,
       syncing: false,
+      cursor: null,
       setNewKanjiPerDay: (n) => set({ newKanjiPerDay: Math.min(20, Math.max(0, Math.round(n))) }),
 
       sync: async (userId) => {
+        // Only what changed since the last pull (database/48), with a full pull
+        // once a day: only a full one shows what the server is missing.
+        const cursor = get().cursor;
+        const full = !cursor || cursor.userId !== userId || Date.now() - cursor.fullAt > 24 * 60 * 60 * 1000;
         set({ syncing: true });
-        const remote = await fetchKanjiProgress(userId).finally(() => set({ syncing: false }));
-        if (remote == null) return; // offline or table missing: keep local as is
+        const pulled = await fetchKanjiProgressSince(userId, full ? null : cursor.ts - 2 * 60 * 1000)
+          .finally(() => set({ syncing: false }));
+        if (pulled == null) return; // offline or table missing: keep local as is
         const local = get().progress;
-        const merged: Record<string, KanjiProgress> = {};
-        for (const r of remote) merged[r.kanji] = r;
+        const merged: Record<string, KanjiProgress> = full ? {} : { ...local };
+        const remote = new Map(pulled.rows.map((r) => [r.kanji, r]));
+        for (const r of pulled.rows) merged[r.kanji] = r;
         const push: KanjiProgress[] = [];
         for (const l of Object.values(local)) {
-          const r = merged[l.kanji];
-          if (!r || l.updatedAt > r.updatedAt) {
+          const r = remote.get(l.kanji);
+          // Newer here, or missing on the server (which only a full pull can tell):
+          // this device's copy stays and goes up.
+          if (r ? l.updatedAt > r.updatedAt : full) {
             merged[l.kanji] = l;
             push.push(l);
           }
         }
-        set({ progress: merged });
+        set({
+          progress: merged,
+          cursor: { userId, ts: Math.max(full ? 0 : cursor!.ts, pulled.cursor ?? 0), fullAt: full ? Date.now() : cursor!.fullAt },
+        });
         if (push.length > 0) await upsertKanjiProgress(userId, push);
         syncRtkLevel(merged);
       },
@@ -134,7 +148,7 @@ export const useKanjiStore = create<KanjiState>()(
           try { localStorage.removeItem(name); } catch { /* ignore */ }
         },
       })),
-      partialize: (s) => ({ progress: s.progress, newKanjiPerDay: s.newKanjiPerDay }),
+      partialize: (s) => ({ progress: s.progress, newKanjiPerDay: s.newKanjiPerDay, cursor: s.cursor }),
     },
   ),
 );

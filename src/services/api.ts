@@ -933,17 +933,32 @@ const mockArticles: NewsArticle[] = [
  * to re-upload thousands of words over other devices' grades.
  */
 export async function fetchUserWordProgress(userId: string): Promise<Record<string, any> | null> {
+  return (await fetchWordProgressSince(userId, null))?.rows ?? null;
+}
+
+/**
+ * Word-progress rows changed since `since` (ms; null: all of them), with the
+ * newest `synced_at` seen, the cursor for the next pull (database/47). null
+ * when any page failed.
+ */
+export async function fetchWordProgressSince(
+  userId: string, since: number | null,
+): Promise<{ rows: Record<string, any>; cursor: number | null } | null> {
   const progress: Record<string, any> = {};
+  let cursor: number | null = null;
   // PostgREST caps a select at ~1000 rows. A heavy user has more word-progress
   // rows than that, so an unpaginated fetch silently returned only the first
   // 1000 — which capped SRS sync, the JLPT/difficulty backfill, AND the
   // post-wipe rehydration at 1000 words. Page through the full set.
   const PAGE = 1000;
   for (let from = 0; ; from += PAGE) {
-    const { data, error } = await supabase
+    let query = supabase
       .from('user_word_progress')
       .select('*')
-      .eq('user_id', userId)
+      .eq('user_id', userId);
+    if (since != null) query = query.gt('synced_at', new Date(since).toISOString());
+    const { data, error } = await query
+      .order('word_id')
       .range(from, from + PAGE - 1);
 
     if (error) {
@@ -952,6 +967,7 @@ export async function fetchUserWordProgress(userId: string): Promise<Record<stri
     }
 
     (data || []).forEach(row => {
+      if (row.synced_at) cursor = Math.max(cursor ?? 0, new Date(row.synced_at).getTime());
       progress[row.word_id] = {
         mastery: row.mastery_level,
         difficulty: row.difficulty ?? null,
@@ -972,12 +988,14 @@ export async function fetchUserWordProgress(userId: string): Promise<Record<stri
         promotedTs: row.promoted_at ? new Date(row.promoted_at).getTime() : null,
         chosenTs: row.chosen_at ? new Date(row.chosen_at).getTime() : null,
         chosenBy: row.chosen_by ?? null,
+        // When the grade/schedule last changed, on whichever device (database/47).
+        scheduleTs: row.schedule_updated_at ? new Date(row.schedule_updated_at).getTime() : null,
       };
     });
 
     if (!data || data.length < PAGE) break; // last page
   }
-  return progress;
+  return { rows: progress, cursor };
 }
 
 /**
@@ -1011,6 +1029,10 @@ function srsColumns(p: SrsSyncFields): Record<string, unknown> {
   return cols;
 }
 
+/** Told the clock of each grade or schedule change sent, so the local word carries it (store.ts). */
+let scheduleClock: ((wordId: string, ts: number) => void) | null = null;
+export function onScheduleClock(fn: (wordId: string, ts: number) => void): void { scheduleClock = fn; }
+
 export async function upsertWordProgressToSupabase(
   userId: string,
   wordId: string,
@@ -1022,6 +1044,11 @@ export async function upsertWordProgressToSupabase(
     & { intakeStatus?: string | null; promotedTs?: number | null }
     // Chosen marker (database/40), present-only like the intake fields.
     & { chosenTs?: number | null; chosenBy?: string | null }
+    // When this grade or schedule change happened. Without it the server keeps
+    // the row's grade, schedule and intake as they are (database/47): reading a
+    // word sends exposure only, so a device that hasn't pulled yet can't put its
+    // stale grade over another device's newer one.
+    & { scheduleTs?: number }
 ) {
   const row = {
     user_id: userId,
@@ -1039,7 +1066,9 @@ export async function upsertWordProgressToSupabase(
     ...(progress.chosenTs !== undefined
       ? { chosen_at: progress.chosenTs == null ? null : new Date(progress.chosenTs).toISOString(), chosen_by: progress.chosenBy ?? null }
       : {}),
+    ...(progress.scheduleTs !== undefined ? { schedule_updated_at: new Date(progress.scheduleTs).toISOString() } : {}),
   };
+  if (progress.scheduleTs !== undefined) scheduleClock?.(wordId, progress.scheduleTs);
   // Through the outbox: a dropped write here loses a grade silently (a card rated
   // Again stayed unscheduled server-side and vanished on the next rehydrate), so a
   // network failure queues it until the connection is back.
@@ -1100,6 +1129,9 @@ export async function logSrsReviewToSupabase(
     difficulty_after: entry.difficultyAfter ?? null,
     scheduled_days: entry.scheduledDays ?? null,
     elapsed_days: entry.elapsedDays ?? null,
+    // When it happened, not when it reached the server: a review that waited in
+    // the outbox overnight was filed under the next day.
+    reviewed_at: new Date().toISOString(),
   } });
 
   if (error) console.error(`Error logging SRS review for ${wordId}:`, error);
@@ -1138,6 +1170,44 @@ export async function upsertWordProgressBatch(
   if (error) console.error('Error batch-syncing word progress:', error);
 }
 
+/**
+ * Re-send whole word rows (grade, schedule, intake) with their own clocks: the
+ * sync's repair for schedules this device has newer than the server.
+ */
+export async function pushWordSchedules(
+  userId: string,
+  words: { wordId: string; w: { mastery: string; difficulty?: number | null; timesSeen: number; streak: number; lastSeenTs: number }
+    & SrsSyncFields & { intakeStatus?: string | null; promotedTs?: number | null; scheduleTs?: number | null } }[],
+) {
+  const rows = words.filter(({ wordId }) => wordId).map(({ wordId, w }) => {
+    const seen = Number.isFinite(w.lastSeenTs) && w.lastSeenTs > 0 ? w.lastSeenTs : Date.now();
+    const clock = w.scheduleTs ?? w.lastReviewedTs ?? seen;
+    return {
+      user_id: userId,
+      word_id: wordId,
+      mastery_level: w.mastery,
+      difficulty: w.difficulty ?? null,
+      times_seen: w.timesSeen ?? 0,
+      streak: w.streak ?? 0,
+      last_seen_at: new Date(seen).toISOString(),
+      stability: w.stability ?? null,
+      fsrs_difficulty: w.fsrsDifficulty ?? null,
+      due_at: w.dueAt == null ? null : new Date(w.dueAt).toISOString(),
+      last_reviewed_at: w.lastReviewedTs == null ? null : new Date(w.lastReviewedTs).toISOString(),
+      interval_days: w.intervalDays ?? null,
+      reps: w.reps ?? 0,
+      lapses: w.lapses ?? 0,
+      srs_status: w.srsStatus ?? null,
+      intake_status: w.intakeStatus ?? 'active',
+      promoted_at: w.promotedTs == null ? null : new Date(w.promotedTs).toISOString(),
+      schedule_updated_at: new Date(clock).toISOString(),
+    };
+  });
+  if (rows.length === 0) return;
+  const { error } = await send({ t: 'upsert', table: 'user_word_progress', rows });
+  if (error) console.error('Error re-sending word schedules:', error);
+}
+
 /** A word's full re-classified state after a study-pacing reset (forward-reseed / re-queue). */
 export interface PacingResetRow {
   wordId: string;
@@ -1168,6 +1238,7 @@ export interface PacingResetRow {
  */
 export async function resetStudyPacingBatch(userId: string, rows: PacingResetRow[]) {
   const CHUNK = 500;
+  const now = Date.now(); // a deliberate re-schedule: newer than anything on the server
   for (let i = 0; i < rows.length; i += CHUNK) {
     const payload = rows.slice(i, i + CHUNK)
       .filter((r) => r.wordId)
@@ -1191,6 +1262,7 @@ export async function resetStudyPacingBatch(userId: string, rows: PacingResetRow
           reps: r.reps ?? 0,
           lapses: r.lapses ?? 0,
           srs_status: r.srsStatus,
+          schedule_updated_at: new Date(now).toISOString(),
         };
       });
     if (payload.length === 0) continue;
