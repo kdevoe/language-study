@@ -343,6 +343,8 @@ interface AppState {
   checkDailyKanji: () => void;
   promoteIntakeQueue: (now: number, opts?: { topUp?: boolean }) => Promise<void>;
   syncSrsWithSupabase: (userId: string) => Promise<void>;
+  /** One pull and merge; use syncSrsWithSupabase, which runs one at a time. */
+  syncSrsOnce: (userId: string) => Promise<void>;
   backfillWordProgress: () => Promise<void>;
 }
 
@@ -376,6 +378,9 @@ function bumpReviewDay(byDay: Record<string, number>, dayKey: string): Record<st
   }
   return next;
 }
+
+/** The word-progress sync in flight, shared by everyone who asks for one meanwhile. */
+let srsSync: { userId: string; run: Promise<void> } | null = null;
 
 export const useAppStore = create<AppState>()(
   persist(
@@ -1331,11 +1336,24 @@ export const useAppStore = create<AppState>()(
         return { updated, scanned };
       },
 
-      syncSrsWithSupabase: async (userId) => {
-        const { fetchUserWordProgress, fetchUserPreferences } = await import('./api');
+      syncSrsWithSupabase: (userId) => {
+        // One pull at a time: start-up, a token refresh, coming back to the app
+        // and an 'online' event could each start one, and overlapping runs
+        // interleaved their merges and reconcile pushes on a server already slow.
+        if (srsSync?.userId === userId) return srsSync.run;
+        const run = get().syncSrsOnce(userId).finally(() => { if (srsSync?.run === run) srsSync = null; });
+        srsSync = { userId, run };
+        return run;
+      },
 
-        // Pull remote preferences and merge into local state
-        const remotePrefs = await fetchUserPreferences(userId);
+      syncSrsOnce: async (userId) => {
+        const { fetchUserWordProgress, fetchUserPreferences } = await import('./api');
+        const { hasPending } = await import('./outbox');
+
+        // Pull remote preferences and merge into local state. Not while a change
+        // made here is still waiting to go up: "remote wins" would put the old
+        // value back until the next pull.
+        const remotePrefs = hasPending('user_preferences') ? null : await fetchUserPreferences(userId);
         if (remotePrefs) {
           set((state) => ({
             jlptLevel: remotePrefs.jlpt_level ?? state.jlptLevel,
@@ -1380,6 +1398,9 @@ export const useAppStore = create<AppState>()(
 
         // Pull remote SRS progress (Last Write Wins)
         const remoteProgress = await fetchUserWordProgress(userId);
+        // A failed pull stops the sync here: merging, rehydrating or reconciling
+        // against part of the server's rows would treat the rest as missing.
+        if (!remoteProgress) throw new Error('word progress pull failed');
         // JLPT-cleanup tombstones: ignore rows the server-side fix removes or
         // remaps, so an un-migrated server can't re-add them locally (the remap
         // targets arrive through this same sync under their own ids).

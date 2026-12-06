@@ -926,7 +926,13 @@ const mockArticles: NewsArticle[] = [
 
 
 
-export async function fetchUserWordProgress(userId: string): Promise<Record<string, any>> {
+/**
+ * Every word-progress row for the user, or null when any page failed. Never a
+ * partial set: the sync treats a word missing here as missing on the server and
+ * pushes this device's copy up, so a page that timed out on a slow server used
+ * to re-upload thousands of words over other devices' grades.
+ */
+export async function fetchUserWordProgress(userId: string): Promise<Record<string, any> | null> {
   const progress: Record<string, any> = {};
   // PostgREST caps a select at ~1000 rows. A heavy user has more word-progress
   // rows than that, so an unpaginated fetch silently returned only the first
@@ -942,7 +948,7 @@ export async function fetchUserWordProgress(userId: string): Promise<Record<stri
 
     if (error) {
       console.error("Error fetching word progress:", error);
-      break;
+      return null;
     }
 
     (data || []).forEach(row => {
