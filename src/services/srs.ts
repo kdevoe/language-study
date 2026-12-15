@@ -139,6 +139,15 @@ export function scheduleKanji(state: SrsState | null, rating: Rating, now: numbe
   return scheduleWith(kanjiScheduler, state, rating, now);
 }
 
+/**
+ * The chance (0..1) the learner still recalls a scheduled card at `now` (FSRS
+ * retrievability). Welcome-back mode shows the most likely remembered first.
+ */
+export function recallChance(state: SrsState, now: number): number {
+  const r = scheduler.get_retrievability(toCard(state), new Date(now), false);
+  return Number.isFinite(r) ? r : 0;
+}
+
 function scheduleWith(f: FSRS, state: SrsState | null, rating: Rating, now: number): Scheduled {
   const card = state ? toCard(state) : createEmptyCard(new Date(now));
   const { card: next } = f.next(card, new Date(now), rating as unknown as Grade);

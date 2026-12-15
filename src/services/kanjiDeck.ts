@@ -42,13 +42,33 @@ export function isNewKanji(p: KanjiProgress): boolean {
  * order) spread evenly among them (mixNewCards). A new kanji is always "due" — it
  * was introduced to be studied.
  */
-export function selectKanjiDeck(progress: KanjiProgress[], now: number): KanjiCard[] {
-  const reviews = progress
-    .filter((p) => !isNewKanji(p) && p.dueAt != null && p.dueAt <= now)
-    .sort((a, b) => (a.dueAt! - b.dueAt!) || (a.heisigNo - b.heisigNo));
-  const fresh = progress.filter(isNewKanji).sort((a, b) => a.heisigNo - b.heisigNo);
+/** Options for today's kanji session (src/services/comeback.ts), as for the vocab deck. */
+export interface KanjiDeckOptions {
+  /** Reviews shown today at most; the rest wait. */
+  reviewCap?: number | null;
+  /** Welcome-back order: highest recall chance first, instead of most overdue first. */
+  recall?: ((p: KanjiProgress) => number) | null;
+  /** Leave today's new kanji out. */
+  holdNew?: boolean;
+}
+
+/** Kanji reviews due now (the whole backlog). */
+export function dueKanji(progress: KanjiProgress[], now: number): KanjiProgress[] {
+  return progress.filter((p) => !isNewKanji(p) && p.dueAt != null && p.dueAt <= now);
+}
+
+export function selectKanjiDeck(progress: KanjiProgress[], now: number, opts: KanjiDeckOptions = {}): KanjiCard[] {
+  const reviews = dueKanji(progress, now);
+  if (opts.recall) {
+    const r = new Map(reviews.map((p) => [p.kanji, opts.recall!(p)]));
+    reviews.sort((a, b) => (r.get(b.kanji)! - r.get(a.kanji)!) || (a.dueAt! - b.dueAt!) || (a.heisigNo - b.heisigNo));
+  } else {
+    reviews.sort((a, b) => (a.dueAt! - b.dueAt!) || (a.heisigNo - b.heisigNo));
+  }
+  const capped = opts.reviewCap != null && opts.reviewCap >= 0 ? reviews.slice(0, opts.reviewCap) : reviews;
+  const fresh = opts.holdNew ? [] : progress.filter(isNewKanji).sort((a, b) => a.heisigNo - b.heisigNo);
   return mixNewCards<KanjiCard>(
-    reviews.map((p) => ({ kanji: p.kanji, kind: 'review' })),
+    capped.map((p) => ({ kanji: p.kanji, kind: 'review' })),
     fresh.map((p) => ({ kanji: p.kanji, kind: 'new' })),
   );
 }

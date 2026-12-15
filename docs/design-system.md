@@ -238,7 +238,7 @@ Source of truth: `src/components/Today.tsx`, mockups `docs/mockups/home-today.ht
   
 - No date beside the title.
   
-- **Nothing extra on Home:** no notices, no added-word lists, no stats. Home stays a set of shortcuts.
+- **Nothing extra on Home:** no notices, no added-word lists, no stats. Home stays a set of shortcuts. One exception, under the review card: when reviews wait beyond today's limit, a muted sans 0.78rem line, either `あと50枚は明日から。` or, in welcome-back mode, `おかえり！今日は30枚から。残りの50枚は少しずつ。` (docs/welcome-back-reviews.md). The count on the card is today's, not the whole backlog.
 
 ### 6.13 音楽 (songs)
 Source of truth: `src/components/Music.tsx`, `SongSheet.tsx`, `SongPlayer.tsx`, `PlaylistPage.tsx`, `AddToListSheet.tsx`; mockups `docs/mockups/music.html`, `music-playlists.html` (option 3), `music-lists.html`.
@@ -312,6 +312,10 @@ Source of truth: `src/components/Review.tsx`, `Flashcards.tsx`, `KanjiFlashcards
   
 - **Late arrivals join the run.** The app-open sync and the daily new-card drip can land after a session is open, and an opened session stays mounted. Cards that become due join the part of the run still ahead: new reviews go to the end, and new cards are spread through what's left. The card on screen and everything before it never move. Today's new kanji used to wait until the reviews were done and the deck was reopened.
   
+- **Today's limit, not the whole backlog** (docs/welcome-back-reviews.md). A deck row's number is what today's limit shows, over a small TODAY (was DUE), and the muted line adds `· 50 waiting` when more are due. In welcome-back mode the cards come most-likely-remembered first and new cards pause.
+
+- **A stopping point every 20 cards.** After each 20th card, a muted sans 0.75rem line, centred under the progress bar, reads `20枚できた。ここで一区切りしてもいいよ。` while the next card is up (`StopPoint` in `Flashcards.tsx`). Nothing blocks: the session just carries on.
+
 - **Grade slider.** Both decks grade with the slider toggle's shape (§6.1): もう一度 · 難しい · 正解 · 簡単 in serif 0.84rem, track 44px high, inset 1.1rem from the card's sides and **1.6rem up from its bottom edge**. It arrives already set to a grade guessed from the thinking time: quick means 簡単, normal 正解, slow 難しい, measured against the user's own median. It never starts on もう一度. **One tap moves on either way.** Tap the card to keep the suggested grade, the same gesture that flipped it. Or tap a grade: the thumb slides there and, 260ms later, the card moves on with that grade. Tapping another grade inside that beat re-aims it, and a card can only be graded once. Nothing under the track: the `次は 3ヶ月` / `タップで次へ` caption was removed, and "tap to move on" is left to tutorial mode.
   
 - **History:** the first slider only moved the thumb (a setting) and needed a card tap to commit. With the suggested grade in place, the user asked for the grade tap to commit too, to save the extra tap (2026-10-17). Don't bring back coloured grade pills for reviews. Discover's Hard / Medium / Easy triage pills are a different job and stay.

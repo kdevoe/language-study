@@ -17,7 +17,9 @@
 
 import { flushOutbox } from './outbox';
 import { useAppStore } from './store';
-import { buildKanjiDeck, useKanjiStore } from './kanjiStore';
+import { buildKanjiDeck, kanjiDueCount, useKanjiStore } from './kanjiStore';
+import { wordDueCount } from './dueDeck';
+import { noteWelcomeBack, refreshReviewLoad } from './reviewLoad';
 import { useGrammarStore } from './grammarStore';
 import { reportFailure, reportSync } from './failures';
 
@@ -127,8 +129,11 @@ export async function syncAll(
   // Side by side: the kanji pull used to wait for the word pull, so a deck opened
   // in the first seconds was built from this device's copy (Dec 2).
   // A call that waits for a run in flight gets that wait on top of its own limit.
-  const [k, g, w] = await Promise.all([
+  // The review pace and today's tally (reviewLoad.ts) come with them: the
+  // promotion and today's new kanji below hold back when reviews fill the day.
+  const [k, , g, w] = await Promise.all([
     step('kanji', kanji.run(uid), QUICK_MS + kanji.waitLeft(uid)),
+    step('review load', refreshReviewLoad(), QUICK_MS),
     step('grammar', grammar.run(uid), QUICK_MS + grammar.waitLeft(uid)),
     step('words', words.run(uid), WORDS_MS + words.waitLeft(uid)),
   ]);
@@ -144,6 +149,10 @@ export async function syncAll(
   // Only on a deck that just synced: introduced again over another device's
   // graded rows, a new card's newer updatedAt would reset them.
   if (k.value != null) await step('introduce', introduce.run(uid), QUICK_MS + introduce.waitLeft(uid));
+
+  // Log a welcome-back period starting or ending (database/49), once the pulls are in.
+  void noteWelcomeBack('words', wordDueCount()).catch(() => {});
+  void noteWelcomeBack('kanji', kanjiDueCount()).catch(() => {});
 
   lastDone = Date.now();
   // Reported: start-up, and any sync that failed, was slow or brought something in.

@@ -169,6 +169,15 @@ export interface DeckOptions {
    * back-catalog reseed can put review demand permanently above what a user can clear.
    */
   reviewCap?: number | null;
+  /**
+   * Welcome-back order (src/services/comeback.ts): reviews by `recall` (the chance
+   * they're still remembered), highest first, instead of most overdue first. After
+   * a break the most overdue are the likeliest forgotten; the near-sure ones are
+   * quick and the ones a review still saves.
+   */
+  recall?: ((e: DeckEntry) => number) | null;
+  /** Leave new cards out today (welcome-back, or reviews fill the day's limit). */
+  holdNew?: boolean;
 }
 
 /**
@@ -186,12 +195,17 @@ export function selectDeck(entries: DeckEntry[], now: number, opts: DeckOptions 
     if (isDue(e, now)) reviews.push({ ...e, kind: 'review' });
     else if (isNewCard(e)) news.push({ ...e, kind: 'new' });
   }
-  reviews.sort(compareDue);
+  if (opts.recall) {
+    const r = new Map(reviews.map((c) => [c.key, opts.recall!(c)]));
+    reviews.sort((a, b) => (r.get(b.key)! - r.get(a.key)!) || compareDue(a, b));
+  } else {
+    reviews.sort(compareDue);
+  }
   news.sort(compareNew);
   const capped = opts.reviewCap != null && opts.reviewCap >= 0
-    ? reviews.slice(0, opts.reviewCap)   // keep the most-overdue `reviewCap`
+    ? reviews.slice(0, opts.reviewCap)   // keep the first `reviewCap` in that order
     : reviews;
-  return mixNewCards(capped, news);
+  return mixNewCards(capped, opts.holdNew ? [] : news);
 }
 
 /** Deck-health tallies for the study dashboard (#73). */

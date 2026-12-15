@@ -8,8 +8,9 @@ import { AdaptiveLabel, useAdaptiveText } from './AdaptiveLabel';
 import { CardBody, CornerText } from './ArchiveList';
 import { PartCount } from './Library';
 import { useAppStore } from '../services/store';
-import { buildDeck } from '../services/dueDeck';
-import { buildKanjiDeck, useKanjiStore } from '../services/kanjiStore';
+import { buildDeck, wordLoad } from '../services/dueDeck';
+import { buildKanjiDeck, kanjiLoad, useKanjiStore } from '../services/kanjiStore';
+import { useReviewLoadStore } from '../services/reviewLoad';
 import { useGrammarStore } from '../services/grammarStore';
 import { fetchWorkResumeArticle, fetchWorks } from '../services/api';
 import type { LongFormWork, NewsArticle } from '../services/api';
@@ -116,11 +117,18 @@ export function Today({ onStartReview, onOpenWork, onOpenArticle, onShowNews, on
   const wordDatabase = useAppStore((s) => s.wordDatabase);
   const libraryLabel = useAdaptiveText('library');
   const grammarCards = useGrammarStore((s) => s.cards);
-  const deck = useMemo(() => buildDeck(), [wordDatabase, grammarCards, shownAt]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Today's limits (reviewLoad.ts): a refreshed pace or tally recounts the decks.
+  const reviewLoadState = useReviewLoadStore();
+  const deck = useMemo(() => buildDeck(), [wordDatabase, grammarCards, shownAt, reviewLoadState]); // eslint-disable-line react-hooks/exhaustive-deps
   // With an RTK kanji deck the card shows both counts (12 単語 · 3 漢字).
   const kanjiProgress = useKanjiStore((s) => s.progress);
   const hasKanji = Object.keys(kanjiProgress).length > 0;
-  const kanjiDue = useMemo(() => buildKanjiDeck(shownAt).length, [kanjiProgress, shownAt]); // eslint-disable-line react-hooks/exhaustive-deps
+  const kanjiDue = useMemo(() => buildKanjiDeck(shownAt).length, [kanjiProgress, shownAt, reviewLoadState]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Reviews beyond today's limit wait for later days; after a break, a welcome back.
+  const loads = useMemo(() => [wordLoad(shownAt), ...(hasKanji ? [kanjiLoad(shownAt)] : [])],
+    [wordDatabase, kanjiProgress, shownAt, reviewLoadState, hasKanji]); // eslint-disable-line react-hooks/exhaustive-deps
+  const waiting = loads.reduce((n, l) => n + l.waiting, 0);
+  const welcomeBack = loads.some((l) => l.welcomeBack);
 
 
   const mountedRef = useRef(true);
@@ -210,6 +218,13 @@ export function Today({ onStartReview, onOpenWork, onOpenArticle, onShowNews, on
               始める<ChevronRight size={18} strokeWidth={1.5} />
             </span>
           </button>
+          {(welcomeBack || waiting > 0) && (
+            <p className="sans" style={{ margin: '0.6rem 0.4rem 0', fontSize: '0.78rem', lineHeight: 1.5, color: 'var(--text-muted)' }}>
+              {welcomeBack
+                ? `おかえり！今日は${deck.length + kanjiDue}枚から。残りの${waiting}枚は少しずつ。`
+                : `あと${waiting}枚は明日から。`}
+            </p>
+          )}
         </Section>
       )}
 

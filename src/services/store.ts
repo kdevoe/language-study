@@ -9,6 +9,8 @@ import { schedule, ratingForReaderEvent, readerEventMayAdvance, seedSrsFromDiffi
 import { decidePacing, isActiveForPacing } from './pacing';
 import { alignReading, hasKanji, loadReadingData } from './furigana';
 import { selectPromotions, workingLevel, type IntakeItem, type IntakeCandidate, type LevelProgress } from './intake';
+import { deckCounts } from './deck';
+import { loadFor, useReviewLoadStore } from './reviewLoad';
 import { TOMBSTONED_WORD_IDS, RECOVERABLE_WORD_IDS } from './vocabCleanup';
 
 export type MasteryLevel = 'unseen' | 'hard' | 'medium' | 'easy';
@@ -1111,7 +1113,9 @@ export const useAppStore = create<AppState>()(
       // passive read-past of that same word later today is deduped by the reader
       // gate instead of double-advancing the one schedule. Rating: 1=Again 2=Hard
       // 3=Good 4=Easy.
-      reviewWord: (word: string, rating: Rating, now: number) =>
+      reviewWord: (word: string, rating: Rating, now: number) => {
+        // Today's review tally (reviewLoad.ts), counted before the deck rebuilds on this grade.
+        if (!get().sandboxMode && get().wordDatabase[word]) useReviewLoadStore.getState().countReview('words');
         set((state) => {
           if (state.sandboxMode) return {}; // #6: sandbox skips word-progress writes
           const current = state.wordDatabase[word];
@@ -1221,7 +1225,8 @@ export const useAppStore = create<AppState>()(
             reviewsByDay: bumpReviewDay(state.reviewsByDay, today),
             ...(refund ? { intakeRefunds: refundTally(state, now) } : {}),
           };
-        }),
+        });
+      },
 
       recordReview: (now: number) =>
         set((state) => (state.sandboxMode ? {} : {
@@ -1968,6 +1973,20 @@ export const useAppStore = create<AppState>()(
 
         const capPref = state.newWordsPerDay ?? 3;
         if (capPref <= 0) return; // 0 = new words paused
+
+        // Reviews fill today's limit, or welcome-back after a break (comeback.ts): a
+        // new word now only adds to tomorrow's pile, so none are promoted today.
+        // (Top-ups refill a slot an Easy freed, so they don't add load.)
+        if (!opts.topUp) {
+          const due = deckCounts(Object.entries(state.wordDatabase).map(([key, w]) => ({
+            key, jlptLevel: w.jlptLevel ?? null, freqRank: w.freqRank ?? null, dueAt: w.dueAt ?? null,
+            reps: w.reps ?? null, stability: w.stability ?? null, intakeStatus: w.intakeStatus, promotedTs: w.promotedTs ?? null,
+          })), now).due;
+          if (loadFor('words', due).holdNew) {
+            console.info('[store] intake: reviews fill today, no new words');
+            return;
+          }
+        }
 
         // Words already promoted TODAY count against the cap. `promotedTs` stamps ride
         // the sync (this runs after syncSrsWithSupabase), so a batch promoted on another
