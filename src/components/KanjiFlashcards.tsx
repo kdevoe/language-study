@@ -12,7 +12,7 @@ import { rtkKanjiMap } from '../data/rtkKanji';
 import type { KanjiInfo } from '../data/rtkKanjiInfo';
 import { GradeSlider } from './GradeSlider';
 import { StudyCard, PILE_SPACE } from './StudyCard';
-import { CardFace, Centered, ExitFocusButton } from './Flashcards';
+import { CardFace, Centered, ExitFocusButton, StopPoint } from './Flashcards';
 import { useTutorScreen } from './tutor/TutorProvider';
 import { useActivityWhile } from '../services/activity';
 
@@ -236,6 +236,7 @@ export function KanjiFlashcards({
             transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
           />
         </div>
+        <StopPoint done={cards.slice(0, index).filter((c) => !c.repeat).length} />
       </div>
 
       <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: `1rem 1rem calc(1rem + ${PILE_SPACE})`, perspective: '1600px' }}>

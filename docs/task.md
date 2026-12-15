@@ -603,6 +603,13 @@
   - [ ] Components miss primitives that aren't kanji (掛 shows "finger · soil", not "finger · ivy")
   - [ ] New kanji / day is per device (kanji store), not synced to user_preferences
 - [x] Flashcard feel: the study card as lifted paper with a pile underneath, a quiet press / flip / lift-away, bigger kanji, slider raised and caption removed (both decks; StudyCard.tsx, mockups docs/mockups/flashcard-feel.html → flashcard-feel-2.html variant C)
+- [x] Welcome-back reviews (Dec 15, docs/welcome-back-reviews.md): per-deck daily review limit from the
+      learner's own pace (1.5× their usual day from progress_activity, 20/15 floor, Settings Auto or a number);
+      reviews beyond it wait; welcome-back mode (3+ days away, or a backlog over two usual days) orders by recall
+      chance and pauses new words/kanji; new cards also wait when reviews fill the day; stopping point every
+      20 cards; Home line and TODAY/waiting on the deck rows; ハルカ told about a break; scripts/test-comeback.mjs
+  - [ ] APPLY (optional): database/49_review_comebacks.sql (welcome-back period log); deploy tutor-chat
+  - [ ] Check ~Jan 15: periods started vs cleared, days to clear (query at the end of 49)
 - [/] Intake v2: learn the words you meet, one level up (docs/intake-v2-spec.md; July audit docs/srs-usage-audit-2026-07-18.md)
   - [x] Diagnosis (Oct 18): N5 89% solid, but intake spent Jul–Oct on the rare N5 tail; 88 of 222 new cards first-graded Easy; 771 N4/N3 words met in reading parked; lexicon articles had no new-words slot
   - [x] One score per word (need, exposure, usefulness, level fit around a working level), top N win, no quotas; junk gate (dictionary's own level, no dates/affixes/unranked katakana); scripts/test-intake.mjs 35 checks

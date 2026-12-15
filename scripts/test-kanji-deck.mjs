@@ -36,7 +36,7 @@ const { writeFileSync } = await import('node:fs');
 writeFileSync(ENTRY, `
 export * from '../src/services/kanjiDeck';
 export { defaultGrade, median } from '../src/services/thinkTime';
-export { scheduleKanji, KANJI_REQUEST_RETENTION } from '../src/services/srs';
+export { scheduleKanji, KANJI_REQUEST_RETENTION, recallChance } from '../src/services/srs';
 `);
 await esbuild.build({ entryPoints: [ENTRY], bundle: true, platform: 'node', format: 'esm', outfile: TMP, logLevel: 'silent' });
 const m = await import(pathToFileURL(TMP).href);
@@ -63,6 +63,22 @@ console.log('\nselectKanjiDeck');
   check('kinds', deck.map((c) => c.kind).join(',') === 'review,new,review,new');
   check('a new kanji has no prior FSRS state', m.kanjiSrsState(progress[3]) === null);
   check('a graded kanji has one', m.kanjiSrsState(progress[0])?.stability === 30);
+
+  // Today's limit and welcome-back (comeback.ts).
+  const capped = m.selectKanjiDeck(progress, NOW, { reviewCap: 1 }).map((c) => c.kanji).join('');
+  check('reviewCap keeps the first reviews in order, new kanji still mixed in', capped === '宣掛研', capped);
+  const held = m.selectKanjiDeck(progress, NOW, { holdNew: true }).map((c) => c.kanji).join('');
+  check('holdNew leaves new kanji out', held === '宣海', held);
+  // 遠: long overdue on a short interval (likely forgotten); 近: just due on a long one (likely remembered).
+  const far = graded('遠', 300, NOW - 40 * DAY, { stability: 3, lastReviewedAt: NOW - 43 * DAY });
+  const near = graded('近', 400, NOW - 1 * DAY, { stability: 60, lastReviewedAt: NOW - 61 * DAY });
+  const recall = (p) => m.recallChance(m.kanjiSrsState(p), NOW);
+  check('recall chance: just-due long interval beats long-overdue short one', recall(near) > recall(far), `${recall(near)} vs ${recall(far)}`);
+  const byOverdue = m.selectKanjiDeck([far, near], NOW).map((c) => c.kanji).join('');
+  const byRecall = m.selectKanjiDeck([far, near], NOW, { recall }).map((c) => c.kanji).join('');
+  check('default order: most overdue first', byOverdue === '遠近', byOverdue);
+  check('welcome-back order: most likely remembered first', byRecall === '近遠', byRecall);
+  check('dueKanji counts the whole backlog', m.dueKanji(progress, NOW).length === 2);
 }
 
 console.log('\nkanjiToIntroduce');

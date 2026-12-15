@@ -165,6 +165,18 @@ async function main() {
   check('no reviews → new cards in order', mixNewCards([], N(3)).join(' ') === 'n1 n2 n3');
   check('one review opens the run', mixNewCards(R(1), N(2)).join(' ') === 'r1 n1 n2');
 
+  console.log('\nselectDeck options — today\'s limit, welcome-back order, new cards held (comeback.ts)');
+  {
+    const entries = [due('r1', 5), due('r2', 3), due('r3', 1), fresh('n1', { jlptLevel: 5, freqRank: 1 })];
+    const capped = selectDeck(entries, NOW, { reviewCap: 2 }).map((c) => c.key).join(' ');
+    check('reviewCap keeps the most overdue, new card still mixed in', capped === 'r1 n1 r2', capped);
+    const held = selectDeck(entries, NOW, { holdNew: true }).map((c) => c.key).join(' ');
+    check('holdNew leaves new cards out', held === 'r1 r2 r3', held);
+    const chance = { r1: 0.2, r2: 0.9, r3: 0.6 };
+    const byRecall = selectDeck(entries, NOW, { recall: (e) => chance[e.key], reviewCap: 2, holdNew: true }).map((c) => c.key).join(' ');
+    check('recall order: most likely remembered first, then the cap', byRecall === 'r2 r3', byRecall);
+  }
+
   console.log('\nmergeArrivals — the run follows the deck as it is now (fresh = the whole current deck)');
   const C = (key, kind) => ({ key, kind });
   const keys = (cs) => cs.map((c) => c.key).join(' ');

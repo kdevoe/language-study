@@ -494,6 +494,7 @@ export function Flashcards({
             transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
           />
         </div>
+        <StopPoint done={cards.slice(0, index).filter((c) => !c.repeat).length} />
       </div>
 
       {card.type === 'grammar' ? (
@@ -531,6 +532,23 @@ export function Flashcards({
 // Focus mode's explicit way out (tapping beside the card also works, but the
 // card fills nearly the whole screen). Sits after the count in the progress row;
 // the negative margins give it a thumb-sized target without moving the row.
+/** Cards between natural stopping points in a session. */
+export const STOP_EVERY = 20;
+
+/**
+ * A quiet "good place to stop" under the progress bar after every STOP_EVERY
+ * cards (`done` = first grades so far), shown while the next card is up. A long
+ * day, or a welcome-back one, doesn't have to be one long session.
+ */
+export function StopPoint({ done }: { done: number }) {
+  if (done === 0 || done % STOP_EVERY !== 0) return null;
+  return (
+    <p className="sans" style={{ margin: '0.55rem 0 0', fontSize: '0.75rem', color: 'var(--text-muted)', textAlign: 'center' }}>
+      {done}枚できた。ここで一区切りしてもいいよ。
+    </p>
+  );
+}
+
 export function ExitFocusButton({ onClick }: { onClick: () => void }) {
   return (
     <button

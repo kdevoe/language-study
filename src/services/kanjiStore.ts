@@ -12,11 +12,13 @@ import { persist, createJSONStorage } from 'zustand/middleware';
 import { rtkKanjiList } from '../data/rtkKanji';
 import { sessionUserId } from './supabase';
 import { useAppStore } from './store';
-import { scheduleKanji, type Rating } from './srs';
+import { recallChance, scheduleKanji, type Rating } from './srs';
 import {
-  highestHeisig, kanjiSrsState, kanjiToIntroduce, newKanjiProgress, selectKanjiDeck,
+  dueKanji, highestHeisig, kanjiSrsState, kanjiToIntroduce, newKanjiProgress, selectKanjiDeck,
   type KanjiCard, type KanjiProgress,
 } from './kanjiDeck';
+import { loadFor, useReviewLoadStore } from './reviewLoad';
+import type { Load } from './comeback';
 import { fetchKanjiProgressSince, logKanjiReview, upsertKanjiProgress } from './kanjiApi';
 
 interface KanjiState {
@@ -90,6 +92,8 @@ export const useKanjiStore = create<KanjiState>()(
         const progress = get().progress;
         const rows = Object.values(progress);
         if (rows.length === 0) return; // no deck yet (nothing imported)
+        // Reviews fill today, or welcome-back: no new kanji (tried again on the next sync).
+        if (loadFor('kanji', dueKanji(rows, now).length).holdNew) return;
         // Runs after the SRS sync, whose preference pull may have reset rtkLevel.
         syncRtkLevel(progress);
         const picks = kanjiToIntroduce(rows, rtkKanjiList, get().newKanjiPerDay, now);
@@ -124,6 +128,7 @@ export const useKanjiStore = create<KanjiState>()(
         };
         set({ progress: { ...get().progress, [kanji]: updated } });
         useAppStore.getState().recordReview(now);
+        useReviewLoadStore.getState().countReview('kanji');
         currentUserId().then((uid) => {
           if (!uid) return;
           upsertKanjiProgress(uid, [updated]);
@@ -154,9 +159,25 @@ export const useKanjiStore = create<KanjiState>()(
   ),
 );
 
-/** Today's kanji session, from the current progress. */
+/** Kanji reviews due now (the whole backlog). */
+export function kanjiDueCount(now = Date.now()): number {
+  return dueKanji(Object.values(useKanjiStore.getState().progress), now).length;
+}
+
+/** Today's load for the kanji deck: the limit, what's shown and waiting, welcome-back. */
+export function kanjiLoad(now = Date.now()): Load {
+  return loadFor('kanji', kanjiDueCount(now));
+}
+
+/** Today's kanji session, from the current progress, within today's limit (comeback.ts). */
 export function buildKanjiDeck(now = Date.now()): KanjiCard[] {
-  return selectKanjiDeck(Object.values(useKanjiStore.getState().progress), now);
+  const progress = Object.values(useKanjiStore.getState().progress);
+  const load = loadFor('kanji', dueKanji(progress, now).length);
+  return selectKanjiDeck(progress, now, {
+    reviewCap: load.remaining,
+    recall: load.welcomeBack ? (p) => { const st = kanjiSrsState(p); return st ? recallChance(st, now) : 0; } : null,
+    holdNew: load.holdNew,
+  });
 }
 
 /** Whether the user has a kanji deck at all (imported or started). */

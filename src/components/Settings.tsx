@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { useAppStore, type SongFrequency } from '../services/store';
 import { useKanjiStore } from '../services/kanjiStore';
+import { useReviewLoadStore } from '../services/reviewLoad';
+import { dailyLimit, LIMIT_BOUNDS, type DeckKind } from '../services/comeback';
 import { rtkKanjiList } from '../data/rtkKanji';
 import { FEED_TOPICS, DEFAULT_FEED_TOPICS } from '../data/feedTopics';
 import { COVER_STYLE_MAX_CHARS, DEFAULT_COVER_STYLE, SONG_STYLES } from '../data/songStyles';
@@ -103,11 +105,11 @@ const stepperBtnStyle = (disabled: boolean): React.CSSProperties => ({
   justifyContent: 'center',
 });
 
-function Stepper({ value, min, max, onChange, label, editable }: { value: number; min: number; max: number; onChange: (v: number) => void; label: string; editable?: boolean }) {
+function Stepper({ value, min, max, onChange, label, editable, step = 1 }: { value: number; min: number; max: number; onChange: (v: number) => void; label: string; editable?: boolean; step?: number }) {
   const numStyle: React.CSSProperties = { minWidth: '1.5rem', textAlign: 'center', fontSize: '1.05rem', fontWeight: 700, color: 'var(--text-main)', fontVariantNumeric: 'tabular-nums' };
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexShrink: 0 }}>
-      <button onClick={() => onChange(value - 1)} disabled={value <= min} aria-label={`Decrease ${label}`} style={stepperBtnStyle(value <= min)}>−</button>
+      <button onClick={() => onChange(Math.max(min, value - step))} disabled={value <= min} aria-label={`Decrease ${label}`} style={stepperBtnStyle(value <= min)}>−</button>
       {editable ? (
         // A long range (RTK, 1–2,200) also takes a typed number.
         <input
@@ -123,8 +125,44 @@ function Stepper({ value, min, max, onChange, label, editable }: { value: number
       ) : (
         <span style={numStyle}>{value}</span>
       )}
-      <button onClick={() => onChange(value + 1)} disabled={value >= max} aria-label={`Increase ${label}`} style={stepperBtnStyle(value >= max)}>+</button>
+      <button onClick={() => onChange(Math.min(max, value + step))} disabled={value >= max} aria-label={`Increase ${label}`} style={stepperBtnStyle(value >= max)}>+</button>
     </div>
+  );
+}
+
+/**
+ * Daily review limits (comeback.ts): Auto follows the learner's own pace; a set
+ * number replaces it. Reviews beyond the limit wait for later days.
+ */
+function DailyReviews({ hasKanjiDeck }: { hasKanjiDeck: boolean }) {
+  const { pace, limits, setLimit } = useReviewLoadStore();
+  const decks: { kind: DeckKind; label: string }[] = [
+    { kind: 'words', label: 'Daily reviews' },
+    ...(hasKanjiDeck ? [{ kind: 'kanji' as const, label: 'Daily kanji reviews' }] : []),
+  ];
+  const autoText = (kind: DeckKind) => (pace[kind] == null
+    ? `Auto: ${LIMIT_BOUNDS[kind].fallback} until there's a couple of weeks of history.`
+    : `Auto: about 1.5× your usual day (${dailyLimit(kind, pace[kind])}).`);
+  return (
+    <>
+      {decks.map(({ kind, label }) => (
+        <div key={kind} style={settingStyle}>
+          <div style={rowStyle}>
+            <div style={{ ...labelStyle, margin: 0 }}>
+              {label} {limits[kind] == null && <small style={smallStyle}>&nbsp;Auto</small>}
+            </div>
+            <Stepper value={dailyLimit(kind, pace[kind], limits[kind])} min={5} max={500} step={5}
+              onChange={(v) => setLimit(kind, v)} label={label.toLowerCase()} />
+          </div>
+          <div style={hintStyle}>
+            {limits[kind] == null ? autoText(kind) : (
+              <>Set by you. <button onClick={() => setLimit(kind, null)} style={{ background: 'none', border: 'none', padding: 0, color: 'var(--text-main)', textDecoration: 'underline', cursor: 'pointer', font: 'inherit' }}>Use Auto</button></>
+            )}
+            {' '}Reviews beyond it wait for later days, and new cards pause while they do.
+          </div>
+        </div>
+      ))}
+    </>
   );
 }
 
@@ -299,6 +337,7 @@ export function Settings() {
             <div style={hintStyle}>Goes up 3 a day.</div>
           </div>
         )}
+        <DailyReviews hasKanjiDeck={hasKanjiDeck} />
       </section>
 
       {/* ── 読む ── */}
