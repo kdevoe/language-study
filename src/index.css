@@ -1,6 +1,7 @@
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Shippori+Mincho:wght@400;500;600;700&display=swap');
 
 :root {
+  --tutor-panel-max: 600px;
   /* Earthy Tones & Zen Aesthetics */
   --bg-color: #f5f5f0;
   --bg-pure: #ffffff;
@@ -445,7 +446,8 @@ body.song-mode {
    the top edge, so only the dim may touch it, or the bar sometimes goes light
    beside a dimmed screen. useDimmedStatusBar sets theme-color to the same dim. */
 .tutor-panel {
-  position: fixed; top: 6px; bottom: 0; z-index: 45; width: min(94vw, 420px);
+  /* Up to the app's 600px column: at 420px an iPad mini's panel covered half the screen. */
+  position: fixed; top: 6px; bottom: 0; z-index: 45; width: min(94vw, var(--tutor-panel-max));
   display: flex; flex-direction: column; background: var(--bg-color);
   padding-top: max(1rem, env(safe-area-inset-top));
   transition: transform 0.45s cubic-bezier(0.22, 1, 0.36, 1);
