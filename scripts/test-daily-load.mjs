@@ -35,7 +35,8 @@ check('a sure card costs 1', m.cardEffort(easy('a', 1)) === 1);
 check('a forgotten card costs 3', m.cardEffort(hard('a', 0)) === 3);
 check('a new card costs 3', m.cardEffort(fresh('a')) === 3);
 check('a 50/50 card costs 2', Math.abs(m.cardEffort(easy('a', 0.5)) - 2) < 1e-9);
-check('below 50% recall is hard', m.isHard(hard('a', 0.49)) && !m.isHard(easy('a', 0.5)));
+check('below 70% recall is hard', m.isHard(hard('a', 0.69)) && !m.isHard(easy('a', 0.7)));
+check('a coin-flip card is hard (Dec 16: 7 in a row counted easy)', m.isHard({ recall: 0.52, isNew: false }));
 
 console.log('\ndaySlip / calibrateBudget');
 const card = (passed, predicted = 0.8, effort = 1.4) => ({ predicted, passed, effort });
@@ -111,12 +112,12 @@ console.log('\nplanSession');
   check('only hard cards: a small session still moves', p.shown >= m.MIN_HARD && p.shown <= 6, `shown ${p.shown}`);
 }
 {
-  const reviews = [easy('a', 0.95), easy('b', 0.6), easy('c', 0.8)];
+  const reviews = [easy('a', 0.95), easy('b', 0.72), easy('c', 0.8)];
   const p = m.planSession({ reviews, news: [], budget: 45, spentToday: 0 });
-  check('easy reviews most at-risk first', p.keys.join('') === 'bca');
+  check('easy reviews surest first, so a session opens on known cards', p.keys.join('') === 'acb');
 }
 {
-  const reviews = [hard('x', 0.1), hard('y', 0.45), ...range(10, easy)];
+  const reviews = [hard('x', 0.1), hard('y', 0.6), ...range(10, easy)];
   const p = m.planSession({ reviews, news: [], budget: 45, spentToday: 0 });
   check('hard reviews most salvageable first', p.keys.indexOf('y') < p.keys.indexOf('x'));
 }

@@ -30,8 +30,14 @@ export type DeckKind = 'words' | 'kanji';
 export const NEW_EFFORT = 3;
 /** Effort a review adds as its recall chance falls: 1 at certain, 1 + this at none. */
 export const FORGET_EFFORT = 2;
-/** Below this recall chance a review counts as hard (it shares the hard quota with new cards). */
-export const HARD_RECALL = 0.5;
+/**
+ * Below this recall chance a review counts as hard (it shares the hard quota
+ * with new cards). Not 0.5: a coin-flip card is a card the learner doesn't
+ * know. On Dec 16 a 0.5 cutoff let freshly forgotten words (stability under
+ * half a day, passing 49%, mostly with Hard) count as easy, and a session
+ * opened on 7 of them in a row. Cards under ~2 days' stability pass 49-77%.
+ */
+export const HARD_RECALL = 0.7;
 
 export interface PlanCard {
   key: string;
@@ -203,13 +209,13 @@ export interface Plan {
 
 /**
  * Today's session within what's left of the budget. Likely-remembered reviews
- * come most at-risk first (they're the ones about to slip); hard reviews most
- * salvageable first, and new cards after hard reviews in the hard slots. The
- * first card always fits, so a day with any budget left shows something.
+ * come surest first, so a session opens on cards the learner knows; hard
+ * reviews most salvageable first, and new cards after hard reviews in the hard
+ * slots. The first card always fits, so a day with any budget left shows something.
  */
 export function planSession(i: PlanInput): Plan {
   let left = Math.max(0, i.budget - i.spentToday);
-  const easy = i.reviews.filter((c) => !isHard(c)).sort((a, b) => a.recall - b.recall);
+  const easy = i.reviews.filter((c) => !isHard(c)).sort((a, b) => b.recall - a.recall);
   const hard = i.reviews.filter((c) => isHard(c)).sort((a, b) => b.recall - a.recall);
   // Welcome-back: new cards wait, whatever today's rate.
   const learning = [...hard, ...(i.welcomeBack ? [] : i.news)];
