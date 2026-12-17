@@ -140,11 +140,19 @@ export function scheduleKanji(state: SrsState | null, rating: Rating, now: numbe
 }
 
 /**
- * The chance (0..1) the learner still recalls a scheduled card at `now` (FSRS
- * retrievability). Welcome-back mode shows the most likely remembered first.
+ * The chance (0..1) the learner still recalls a scheduled card at `now`. The
+ * daily load (dailyLoad.ts) sizes and mixes a session by it, and welcome-back
+ * orders by it.
+ *
+ * The FSRS-4.5 forgetting curve, R = (1 + 19/81 · t/S)^-0.5, not ts-fsrs's own
+ * retrievability: over 600 of the learner's flashcard grades (Dec 16 2026) it
+ * was the better calibrated (Brier 0.172 vs 0.177), where ts-fsrs predicted
+ * 66% for cards recalled 50% and 76% for 65%.
  */
 export function recallChance(state: SrsState, now: number): number {
-  const r = scheduler.get_retrievability(toCard(state), new Date(now), false);
+  if (!(state.stability > 0)) return 0;
+  const days = Math.max(0, (now - state.lastReviewedAt) / DAY_MS);
+  const r = Math.pow(1 + (19 / 81) * (days / state.stability), -0.5);
   return Number.isFinite(r) ? r : 0;
 }
 

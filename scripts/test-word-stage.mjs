@@ -4,7 +4,7 @@
  *
  *   node scripts/test-word-stage.mjs
  *
- * Bundles the pure module with esbuild (as test-comeback.mjs does) and asserts with
+ * Bundles the pure module with esbuild (as test-deck.mjs does) and asserts with
  * fixed inputs. Exits non-zero on any failure.
  */
 import esbuild from 'esbuild';

@@ -1,6 +1,6 @@
 -- ============================================================
 -- 49_review_comebacks.sql
--- Welcome-back periods for the review decks (docs/welcome-back-reviews.md).
+-- Welcome-back periods for the review decks (docs/review-load.md).
 --
 -- After a break, or when a deck's backlog passes about two usual days, the app
 -- shows a day's limit of reviews (most likely remembered first) and pauses new

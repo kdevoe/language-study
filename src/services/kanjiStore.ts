@@ -14,11 +14,11 @@ import { sessionUserId } from './supabase';
 import { useAppStore } from './store';
 import { recallChance, scheduleKanji, type Rating } from './srs';
 import {
-  dueKanji, highestHeisig, kanjiSrsState, kanjiToIntroduce, newKanjiProgress, selectKanjiDeck,
+  highestHeisig, kanjiSrsState, kanjiToIntroduce, newKanjiProgress, selectKanjiDeck,
   type KanjiCard, type KanjiProgress,
 } from './kanjiDeck';
-import { loadFor, useReviewLoadStore } from './reviewLoad';
-import type { Load } from './comeback';
+import { planDeck, useReviewLoadStore, type DeckPlan } from './reviewLoad';
+import type { PlanCard } from './dailyLoad';
 import { fetchKanjiProgressSince, logKanjiReview, upsertKanjiProgress } from './kanjiApi';
 
 interface KanjiState {
@@ -91,8 +91,10 @@ export const useKanjiStore = create<KanjiState>()(
         const progress = get().progress;
         const rows = Object.values(progress);
         if (rows.length === 0) return; // no deck yet (nothing imported)
-        // Reviews fill today, or welcome-back: no new kanji (tried again on the next sync).
-        if (loadFor('kanji', dueKanji(rows, now).length).holdNew) return;
+        // Reviews waiting past today's budget, or welcome-back: no new kanji (tried
+        // again on the next sync). New ones already introduced fit in the budget's hard slots.
+        const plan = planKanji(now).plan;
+        if (plan.welcomeBack || plan.waiting > 0) return;
         // Runs after the SRS sync, whose preference pull may have reset rtkLevel.
         syncRtkLevel(progress);
         const picks = kanjiToIntroduce(rows, rtkKanjiList, get().newKanjiPerDay, now);
@@ -127,7 +129,8 @@ export const useKanjiStore = create<KanjiState>()(
         };
         set({ progress: { ...get().progress, [kanji]: updated } });
         useAppStore.getState().recordReview(now);
-        useReviewLoadStore.getState().countReview('kanji');
+        // Effort as the server counts it from the log (reviewLoad.ts): a miss took longest.
+        useReviewLoadStore.getState().countReview('kanji', rating === 1 ? 3 : rating === 2 ? 2 : 1);
         currentUserId().then((uid) => {
           if (!uid) return;
           upsertKanjiProgress(uid, [updated]);
@@ -158,25 +161,37 @@ export const useKanjiStore = create<KanjiState>()(
   ),
 );
 
-/** Kanji reviews due now (the whole backlog). */
-export function kanjiDueCount(now = Date.now()): number {
-  return dueKanji(Object.values(useKanjiStore.getState().progress), now).length;
-}
+const kanjiRecall = (p: KanjiProgress, now: number) => { const st = kanjiSrsState(p); return st ? recallChance(st, now) : 0; };
 
-/** Today's load for the kanji deck: the limit, what's shown and waiting, welcome-back. */
-export function kanjiLoad(now = Date.now()): Load {
-  return loadFor('kanji', kanjiDueCount(now));
-}
-
-/** Today's kanji session, from the current progress, within today's limit (comeback.ts). */
-export function buildKanjiDeck(now = Date.now()): KanjiCard[] {
+/** Today's kanji session and its plan: due reviews and new kanji within the budget (dailyLoad.ts). */
+function planKanji(now: number): { cards: KanjiCard[]; plan: DeckPlan; reviews: PlanCard[] } {
   const progress = Object.values(useKanjiStore.getState().progress);
-  const load = loadFor('kanji', dueKanji(progress, now).length);
-  return selectKanjiDeck(progress, now, {
-    reviewCap: load.remaining,
-    recall: load.welcomeBack ? (p) => { const st = kanjiSrsState(p); return st ? recallChance(st, now) : 0; } : null,
-    holdNew: load.holdNew,
+  const out = { plan: null as DeckPlan | null, reviews: [] as PlanCard[] };
+  const cards = selectKanjiDeck(progress, now, {
+    pick: (reviews, fresh) => {
+      out.reviews = reviews.map((p) => ({ key: p.kanji, recall: kanjiRecall(p, now), isNew: false }));
+      const plan = planDeck('kanji', out.reviews, fresh.map((p) => ({ key: p.kanji, recall: 0, isNew: true })));
+      out.plan = plan;
+      const isNew = new Set(fresh.map((p) => p.kanji));
+      return plan.keys.map((kanji) => ({ kanji, kind: isNew.has(kanji) ? 'new' : 'review' }));
+    },
   });
+  return { cards, plan: out.plan!, reviews: out.reviews };
+}
+
+/** Kanji reviews due now (the whole backlog), with their recall chances. */
+export function kanjiDueReviews(now = Date.now()): PlanCard[] {
+  return planKanji(now).reviews;
+}
+
+/** Today's plan for the kanji deck: what's shown and waiting, welcome-back. */
+export function kanjiLoad(now = Date.now()): DeckPlan {
+  return planKanji(now).plan;
+}
+
+/** Today's kanji session, from the current progress, within today's budget. */
+export function buildKanjiDeck(now = Date.now()): KanjiCard[] {
+  return planKanji(now).cards;
 }
 
 /** Whether the user has a kanji deck at all (imported or started). */

@@ -1,8 +1,7 @@
-import { useAppStore, WordData } from './store';
-import { selectDeck, mixNewCards, deckCounts, deckEntry, DeckEntry } from './deck';
-import { recallChance } from './srs';
-import { loadFor } from './reviewLoad';
-import type { Load } from './comeback';
+import { useAppStore, wordRecallOf, WordData } from './store';
+import { selectDeck, mixNewCards, deckEntry, DeckEntry, type DeckCard } from './deck';
+import { planDeck, type DeckPlan } from './reviewLoad';
+import type { PlanCard } from './dailyLoad';
 import { buildGrammarCards } from './grammarStore';
 import type { GrammarCard } from './grammarDeck';
 
@@ -19,45 +18,41 @@ function wordEntries(db: Record<string, WordData>): DeckEntry[] {
   return Object.entries(db).map(([key, w]) => deckEntry(key, w));
 }
 
-const DAY_MS = 86_400_000;
-
-/** A word's recall chance now (welcome-back order). Unscheduled words rank last. */
-function wordRecall(w: WordData | undefined, now: number): number {
-  if (!w || w.stability == null || w.dueAt == null) return 0;
-  return recallChance({
-    stability: w.stability,
-    fsrsDifficulty: w.fsrsDifficulty ?? 5,
-    dueAt: w.dueAt,
-    lastReviewedAt: w.lastReviewedTs ?? w.lastSeenTs ?? w.dueAt - w.stability * DAY_MS,
-    reps: w.reps ?? 0,
-    lapses: w.lapses ?? 0,
-    status: !w.srsStatus || w.srsStatus === 'new' ? 'review' : w.srsStatus,
-  }, now);
+/** Today's word session and its plan: due reviews and new cards within the budget (dailyLoad.ts). */
+function planWords(now: number): { cards: DeckCard[]; plan: DeckPlan; reviews: PlanCard[] } {
+  const db = useAppStore.getState().wordDatabase;
+  const out = { cards: [] as DeckCard[], plan: null as DeckPlan | null, reviews: [] as PlanCard[] };
+  out.cards = selectDeck(wordEntries(db), now, {
+    pick: (reviews, news) => {
+      out.reviews = reviews.map((c) => ({ key: c.key, recall: (db[c.key] ? wordRecallOf(db[c.key], now) : 0), isNew: false }));
+      const plan = planDeck('words', out.reviews, news.map((c) => ({ key: c.key, recall: 0, isNew: true })));
+      out.plan = plan;
+      const byKey = new Map([...reviews, ...news].map((c) => [c.key, c]));
+      return plan.keys.map((k) => byKey.get(k)!);
+    },
+  });
+  return { cards: out.cards, plan: out.plan!, reviews: out.reviews };
 }
 
-/** Word reviews due now (the whole backlog). */
-export function wordDueCount(now = Date.now()): number {
-  return deckCounts(wordEntries(useAppStore.getState().wordDatabase), now).due;
+/** Word reviews due now (the whole backlog), with their recall chances. */
+export function wordDueReviews(now = Date.now()): PlanCard[] {
+  return planWords(now).reviews;
 }
 
-/** Today's load for the word deck: the limit, what's shown and waiting, welcome-back. */
-export function wordLoad(now = Date.now()): Load {
-  return loadFor('words', wordDueCount(now));
+/** Today's plan for the word deck: what's shown and waiting, welcome-back. */
+export function wordLoad(now = Date.now()): DeckPlan {
+  return planWords(now).plan;
 }
 
 export function buildDeck(): Card[] {
   const db = useAppStore.getState().wordDatabase;
   const now = Date.now();
-  const entries = wordEntries(db);
-  // Today's limit, and welcome-back's order and new-card pause (comeback.ts).
-  const load = loadFor('words', deckCounts(entries, now).due);
-  const words: Card[] = selectDeck(entries, now, {
-    reviewCap: load.remaining,
-    recall: load.welcomeBack ? (e) => wordRecall(db[e.key], now) : null,
-    holdNew: load.holdNew,
-  }).map((c) => ({ type: 'word', key: c.key, word: db[c.key], kind: c.kind }));
+  const { cards, plan } = planWords(now);
+  const words: Card[] = cards.map((c) => ({ type: 'word', key: c.key, word: db[c.key], kind: c.kind }));
+  // New grammar cards wait, like new words, while reviews are waiting or after a break.
+  const holdNew = plan.welcomeBack || plan.waiting > 0;
   const grammar: Card[] = buildGrammarCards(now)
-    .filter((g) => !(load.holdNew && g.kind === 'new'))
+    .filter((g) => !(holdNew && g.kind === 'new'))
     .map((g) => ({ type: 'grammar', key: `g:${g.card.id}`, card: g.card, kind: g.kind }));
   return mixNewCards(words, grammar);
 }

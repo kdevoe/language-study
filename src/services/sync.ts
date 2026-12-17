@@ -17,8 +17,8 @@
 
 import { flushOutbox } from './outbox';
 import { useAppStore } from './store';
-import { buildKanjiDeck, kanjiDueCount, useKanjiStore } from './kanjiStore';
-import { wordDueCount } from './dueDeck';
+import { buildKanjiDeck, kanjiDueReviews, useKanjiStore } from './kanjiStore';
+import { wordDueReviews } from './dueDeck';
 import { markReviewLoadUnchecked, noteWelcomeBack, refreshReviewLoad } from './reviewLoad';
 import { useGrammarStore } from './grammarStore';
 import { reportFailure, reportSync } from './failures';
@@ -178,8 +178,8 @@ export async function syncAll(
   if (k.value != null) await step('introduce', introduce.run(uid), QUICK_MS + introduce.waitLeft(uid));
 
   // Log a welcome-back period starting or ending (database/49), once the pulls are in.
-  void noteWelcomeBack('words', wordDueCount()).catch(() => {});
-  void noteWelcomeBack('kanji', kanjiDueCount()).catch(() => {});
+  void noteWelcomeBack('words', wordDueReviews()).catch(() => {});
+  void noteWelcomeBack('kanji', kanjiDueReviews()).catch(() => {});
 
   lastDone = Date.now();
   const ok = flush.ok && k.ok && r.ok && g.ok && w.ok;
