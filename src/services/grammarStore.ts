@@ -140,7 +140,8 @@ export const useGrammarStore = create<GrammarState>()(
         // At most 9 a week, so one page covers years of them.
         const { data, error } = await supabase.from('grammar_cards').select('*, sentences:grammar_sentences(*)').eq('user_id', userId)
           .order('created_at').limit(1000);
-        if (error) { console.warn('[grammar] fetch failed:', error.message); return; } // keep local as is
+        // Local stays as is; thrown so the sync reports it and tries again.
+        if (error) throw new Error(`grammar fetch failed: ${error.message}`);
         const local = get().cards;
         const merged: Record<string, GrammarCard> = {};
         const push: GrammarCard[] = [];

@@ -43,31 +43,55 @@ check('yesterday → 0', m.daysAway('2026-12-14', '2026-12-15') === 0);
 check('four days ago → 3 away', m.daysAway('2026-12-11', '2026-12-15') === 3);
 check('unknown → null', m.daysAway(null, '2026-12-15') === null);
 
+console.log('\nlastReturn');
+check('the day back after 3+ days away', m.lastReturn(['2026-12-01', '2026-12-02', '2026-12-06', '2026-12-07']) === '2026-12-06');
+check('the latest break wins', m.lastReturn(['2026-12-01', '2026-12-05', '2026-12-06', '2026-12-10']) === '2026-12-10');
+check('two days away is not a break', m.lastReturn(['2026-12-01', '2026-12-04', '2026-12-05']) === null);
+check('no history → null', m.lastReturn([]) === null && m.lastReturn(['2026-12-01']) === null);
+
 console.log('\nreviewLoad');
 {
-  const normal = m.reviewLoad({ due: 25, limit: 60, reviewedToday: 0, pace: 40, away: 0 });
-  check('a normal day: all shown, nothing waits, new cards come', normal.shown === 25 && normal.waiting === 0 && !normal.welcomeBack && !normal.holdNew, JSON.stringify(normal));
+  const normal = m.reviewLoad({ due: 25, limit: 60, reviewedToday: 0, away: 0 });
+  check('a normal day: all shown, nothing waits, new cards come', normal.shown === 25 && normal.waiting === 0 && normal.remaining === null && !normal.limited && !normal.welcomeBack && !normal.holdNew, JSON.stringify(normal));
 
-  const busy = m.reviewLoad({ due: 70, limit: 60, reviewedToday: 0, pace: 40, away: 0 });
-  check('reviews fill the day: the limit shows, the rest waits, new cards held', busy.shown === 60 && busy.waiting === 10 && busy.holdNew && !busy.welcomeBack, JSON.stringify(busy));
+  const busy = m.reviewLoad({ due: 70, limit: 60, reviewedToday: 0, away: 0 });
+  check('more than a limit due without a break: no limit, all shown, new cards come', busy.shown === 70 && busy.waiting === 0 && !busy.limited && !busy.holdNew, JSON.stringify(busy));
 
-  const backlog = m.reviewLoad({ due: 300, limit: 60, reviewedToday: 0, pace: 40, away: 0 });
-  check('a backlog over two usual days starts welcome-back', backlog.welcomeBack && backlog.holdNew && backlog.shown === 60 && backlog.waiting === 240, JSON.stringify(backlog));
+  const backlog = m.reviewLoad({ due: 300, limit: 60, reviewedToday: 0, away: 0 });
+  check('a big backlog without a break: still no welcome-back (Dec 16)', !backlog.welcomeBack && !backlog.limited && backlog.shown === 300, JSON.stringify(backlog));
 
-  const back = m.reviewLoad({ due: 70, limit: 60, reviewedToday: 0, pace: 40, away: 5 });
-  check('back after 3+ days away with more than a day due: welcome-back', back.welcomeBack, JSON.stringify(back));
+  const dec16 = m.reviewLoad({ due: 51, limit: 20, reviewedToday: 20, away: 0 });
+  check('Dec 16: 20 done in the morning, 51 due by evening → all 51 shown', dec16.shown === 51 && dec16.waiting === 0, JSON.stringify(dec16));
 
-  const backLight = m.reviewLoad({ due: 30, limit: 60, reviewedToday: 0, pace: 40, away: 5 });
-  check('back after a break but it fits a day: no welcome-back', !backLight.welcomeBack && !backLight.holdNew, JSON.stringify(backLight));
+  const back = m.reviewLoad({ due: 70, limit: 60, reviewedToday: 0, away: 5 });
+  check('back after 3+ days away with more than a day due: welcome-back, the limit shows', back.welcomeBack && back.limited && back.holdNew && back.shown === 60 && back.waiting === 10, JSON.stringify(back));
 
-  const later = m.reviewLoad({ due: 240, limit: 60, reviewedToday: 45, pace: 40, away: 5 });
-  check('reviews done today (any device) count against the limit', later.remaining === 15 && later.shown === 15 && later.waiting === 225, JSON.stringify(later));
+  const backLight = m.reviewLoad({ due: 30, limit: 60, reviewedToday: 0, away: 5 });
+  check('back after a break but it fits a day: no welcome-back, no limit', !backLight.welcomeBack && !backLight.limited && !backLight.holdNew, JSON.stringify(backLight));
 
-  const doneForToday = m.reviewLoad({ due: 0, limit: 60, reviewedToday: 60, pace: 40, away: 0 });
+  const later = m.reviewLoad({ due: 240, limit: 60, reviewedToday: 45, away: 5 });
+  check('welcome-back: reviews done today (any device) count against the limit', later.remaining === 15 && later.shown === 15 && later.waiting === 225, JSON.stringify(later));
+
+  const own = m.reviewLoad({ due: 70, limit: 50, reviewedToday: 0, away: 0, setByLearner: true });
+  check('a limit the learner set holds on a normal day; reviews fill it, new cards held', own.limited && !own.welcomeBack && own.shown === 50 && own.waiting === 20 && own.holdNew, JSON.stringify(own));
+
+  const ownLight = m.reviewLoad({ due: 10, limit: 50, reviewedToday: 0, away: 0, setByLearner: true });
+  check('the learner\'s limit with room left: new cards come', ownLight.limited && ownLight.shown === 10 && !ownLight.holdNew, JSON.stringify(ownLight));
+
+  const doneForToday = m.reviewLoad({ due: 0, limit: 60, reviewedToday: 60, away: 0, setByLearner: true });
   check('limit reached with nothing due: new cards aren\'t held', !doneForToday.holdNew, JSON.stringify(doneForToday));
 
-  const newUser = m.reviewLoad({ due: 50, limit: m.dailyLimit('words', null), reviewedToday: 0, pace: null, away: null });
-  check('no history: the default limit, usual day from it', newUser.shown === 30 && newUser.waiting === 20 && newUser.holdNew, JSON.stringify(newUser));
+  const dayTwo = m.reviewLoad({ due: 240, limit: 60, reviewedToday: 0, away: 0, returnedDaysAgo: 1 });
+  check('the day after coming back, backlog still over a day: welcome-back goes on', dayTwo.welcomeBack && dayTwo.shown === 60, JSON.stringify(dayTwo));
+
+  const cleared = m.reviewLoad({ due: 40, limit: 60, reviewedToday: 0, away: 0, returnedDaysAgo: 3 });
+  check('back recently but the backlog fits a day: it ends', !cleared.welcomeBack && !cleared.limited, JSON.stringify(cleared));
+
+  const longAgo = m.reviewLoad({ due: 240, limit: 60, reviewedToday: 0, away: 0, returnedDaysAgo: 20 });
+  check('a return long ago doesn\'t limit a backlog now', !longAgo.welcomeBack && !longAgo.limited, JSON.stringify(longAgo));
+
+  const unknownAway = m.reviewLoad({ due: 500, limit: 30, reviewedToday: 0, away: null });
+  check('no history of days away: no welcome-back', !unknownAway.welcomeBack && !unknownAway.limited, JSON.stringify(unknownAway));
 }
 
 console.log(`\n${passed} passed, ${failed} failed\n`);

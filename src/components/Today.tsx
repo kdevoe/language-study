@@ -10,7 +10,7 @@ import { PartCount } from './Library';
 import { useAppStore } from '../services/store';
 import { buildDeck, wordLoad } from '../services/dueDeck';
 import { buildKanjiDeck, kanjiLoad, useKanjiStore } from '../services/kanjiStore';
-import { useReviewLoadStore } from '../services/reviewLoad';
+import { useReviewLoadStore, useTallyReady } from '../services/reviewLoad';
 import { useGrammarStore } from '../services/grammarStore';
 import { fetchWorkResumeArticle, fetchWorks } from '../services/api';
 import type { LongFormWork, NewsArticle } from '../services/api';
@@ -129,6 +129,11 @@ export function Today({ onStartReview, onOpenWork, onOpenArticle, onShowNews, on
     [wordDatabase, kanjiProgress, shownAt, reviewLoadState, hasKanji]); // eslint-disable-line react-hooks/exhaustive-deps
   const waiting = loads.reduce((n, l) => n + l.waiting, 0);
   const welcomeBack = loads.some((l) => l.welcomeBack);
+  // Under a limit the counts depend on today's tally, which the other device may
+  // have moved: they wait for it (briefly) rather than show a number that flips.
+  const tallyReady = useTallyReady();
+  const countsReady = tallyReady || !loads.some((l) => l.limited);
+  const count = (n: number) => (countsReady ? n : '–');
 
 
   const mountedRef = useRef(true);
@@ -206,19 +211,19 @@ export function Today({ onStartReview, onOpenWork, onOpenArticle, onShowNews, on
           <button onClick={onStartReview} style={{ ...cardStyle, backgroundColor: 'var(--bg-pure)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '1rem', padding: '1.1rem 1.4rem' }}>
             {hasKanji ? (
               <span className="serif" style={{ display: 'flex', alignItems: 'baseline', gap: '1.1rem', fontSize: '1.8rem', fontWeight: 500, lineHeight: 1.15 }}>
-                <span>{deck.length}<span style={{ fontSize: '0.85rem', marginLeft: '0.25rem', color: 'var(--text-muted)' }}>単語</span></span>
-                <span>{kanjiDue}<span style={{ fontSize: '0.85rem', marginLeft: '0.25rem', color: 'var(--text-muted)' }}>漢字</span></span>
+                <span>{count(deck.length)}<span style={{ fontSize: '0.85rem', marginLeft: '0.25rem', color: 'var(--text-muted)' }}>単語</span></span>
+                <span>{count(kanjiDue)}<span style={{ fontSize: '0.85rem', marginLeft: '0.25rem', color: 'var(--text-muted)' }}>漢字</span></span>
               </span>
             ) : (
               <span className="serif" style={{ fontSize: '1.8rem', fontWeight: 500, lineHeight: 1.15 }}>
-                {deck.length}<span style={{ fontSize: '1rem', marginLeft: '0.15rem' }}>枚</span>
+                {count(deck.length)}<span style={{ fontSize: '1rem', marginLeft: '0.15rem' }}>枚</span>
               </span>
             )}
             <span className="serif" style={{ fontSize: ACTION_SIZE, display: 'flex', alignItems: 'center', gap: '0.2rem' }}>
               始める<ChevronRight size={18} strokeWidth={1.5} />
             </span>
           </button>
-          {(welcomeBack || waiting > 0) && (
+          {countsReady && (welcomeBack || waiting > 0) && (
             <p className="sans" style={{ margin: '0.6rem 0.4rem 0', fontSize: '0.78rem', lineHeight: 1.5, color: 'var(--text-muted)' }}>
               {welcomeBack
                 ? `おかえり！今日は${deck.length + kanjiDue}枚から。残りの${waiting}枚は少しずつ。`

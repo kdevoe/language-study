@@ -4,7 +4,7 @@ import { Flashcards } from './Flashcards';
 import { KanjiFlashcards } from './KanjiFlashcards';
 import { buildDeck, dueDeckSize, wordLoad } from '../services/dueDeck';
 import { buildKanjiDeck, kanjiLoad, useKanjiStore } from '../services/kanjiStore';
-import { useReviewLoadStore } from '../services/reviewLoad';
+import { useReviewLoadStore, useTallyReady } from '../services/reviewLoad';
 import { useGrammarStore } from '../services/grammarStore';
 import { Progress } from './Progress';
 import { useAppStore } from '../services/store';
@@ -71,8 +71,10 @@ export function Review({
   const reviewLoadState = useReviewLoadStore();
   const vocabDeck = useMemo(() => buildDeck(), [wordDatabase, grammarCards, reviewLoadState]); // eslint-disable-line react-hooks/exhaustive-deps
   const kanjiDeck = useMemo(() => buildKanjiDeck(), [kanjiProgress, reviewLoadState]); // eslint-disable-line react-hooks/exhaustive-deps
-  const vocabWaiting = useMemo(() => wordLoad().waiting, [wordDatabase, reviewLoadState]); // eslint-disable-line react-hooks/exhaustive-deps
-  const kanjiWaiting = useMemo(() => kanjiLoad().waiting, [kanjiProgress, reviewLoadState]); // eslint-disable-line react-hooks/exhaustive-deps
+  const vocabLoad = useMemo(() => wordLoad(), [wordDatabase, reviewLoadState]); // eslint-disable-line react-hooks/exhaustive-deps
+  const kanjiLoadNow = useMemo(() => kanjiLoad(), [kanjiProgress, reviewLoadState]); // eslint-disable-line react-hooks/exhaustive-deps
+  // A count under a limit waits (briefly) for today's tally, which the other device may have moved.
+  const tallyReady = useTallyReady();
 
   const handleFocus = useCallback(
     (f: boolean) => {
@@ -167,8 +169,10 @@ export function Review({
               kanjiDue={kanjiDeck.length}
               kanjiNew={kanjiDeck.filter((c) => c.kind === 'new').map((c) => kanjiProgress[c.kanji]?.heisigNo).filter((n): n is number => n != null)}
               kanjiTotal={Object.keys(kanjiProgress).length}
-              vocabWaiting={vocabWaiting}
-              kanjiWaiting={kanjiWaiting}
+              vocabWaiting={vocabLoad.waiting}
+              kanjiWaiting={kanjiLoadNow.waiting}
+              vocabReady={tallyReady || !vocabLoad.limited}
+              kanjiReady={tallyReady || !kanjiLoadNow.limited}
               onOpen={openDeck}
             />
           )}
@@ -202,7 +206,7 @@ export function Review({
 
 // The two deck rows 復習 opens on (mockup docs/mockups/kanji-deck.html): name and a
 // quiet line about today's new cards on the left, the due count on the right.
-function DeckRows({ vocabDue, vocabNew, kanjiDue, kanjiNew, kanjiTotal, vocabWaiting, kanjiWaiting, onOpen }: {
+function DeckRows({ vocabDue, vocabNew, kanjiDue, kanjiNew, kanjiTotal, vocabWaiting, kanjiWaiting, vocabReady, kanjiReady, onOpen }: {
   vocabDue: number;
   vocabNew: number;
   kanjiDue: number;
@@ -211,6 +215,9 @@ function DeckRows({ vocabDue, vocabNew, kanjiDue, kanjiNew, kanjiTotal, vocabWai
   /** Due reviews beyond today's limit (comeback.ts), waiting for later days. */
   vocabWaiting: number;
   kanjiWaiting: number;
+  /** False while a count under a limit waits for today's tally (shown as –). */
+  vocabReady: boolean;
+  kanjiReady: boolean;
   onOpen: (deck: Deck) => void;
 }) {
   const newRange = kanjiNew.length === 0
@@ -219,9 +226,9 @@ function DeckRows({ vocabDue, vocabNew, kanjiDue, kanjiNew, kanjiTotal, vocabWai
       ? `RTK · #${kanjiNew[0]} new today`
       : `RTK · #${Math.min(...kanjiNew)}–${Math.max(...kanjiNew)} new today`;
   const waitingNote = (n: number) => (n > 0 ? ` · ${n} waiting` : '');
-  const rows: { deck: Deck; sub: string; due: number }[] = [
-    { deck: 'vocab', sub: (vocabNew > 0 ? `vocabulary · ${vocabNew} new today` : 'vocabulary') + waitingNote(vocabWaiting), due: vocabDue },
-    { deck: 'kanji', sub: newRange + waitingNote(kanjiWaiting), due: kanjiDue },
+  const rows: { deck: Deck; sub: string; due: number; ready: boolean }[] = [
+    { deck: 'vocab', sub: (vocabNew > 0 ? `vocabulary · ${vocabNew} new today` : 'vocabulary') + (vocabReady ? waitingNote(vocabWaiting) : ''), due: vocabDue, ready: vocabReady },
+    { deck: 'kanji', sub: newRange + (kanjiReady ? waitingNote(kanjiWaiting) : ''), due: kanjiDue, ready: kanjiReady },
   ];
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem', paddingBottom: 'calc(5rem + env(safe-area-inset-bottom))' }}>
@@ -249,7 +256,7 @@ function DeckRows({ vocabDue, vocabNew, kanjiDue, kanjiNew, kanjiTotal, vocabWai
             <span className="sans" style={{ display: 'block', fontSize: '0.75rem', color: 'var(--text-muted)' }}>{r.sub}</span>
           </span>
           <span style={{ textAlign: 'right' }}>
-            <span className="serif" style={{ display: 'block', fontSize: '1.8rem', fontWeight: 500, lineHeight: 1, color: r.due > 0 ? 'var(--text-main)' : 'var(--text-muted)' }}>{r.due}</span>
+            <span className="serif" style={{ display: 'block', fontSize: '1.8rem', fontWeight: 500, lineHeight: 1, color: r.due > 0 && r.ready ? 'var(--text-main)' : 'var(--text-muted)' }}>{r.ready ? r.due : '–'}</span>
             <span className="sans" style={{ display: 'block', fontSize: '0.62rem', letterSpacing: '0.08em', color: 'var(--text-muted)', marginTop: '0.3rem' }}>TODAY</span>
           </span>
         </button>
