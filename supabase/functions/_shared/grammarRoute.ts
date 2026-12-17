@@ -34,7 +34,7 @@ export interface GrammarCardView {
 
 /** A card the learner is failing: missed at least once and still weak (stability in days). */
 export const STRUGGLING_STABILITY = 7;
-/** Grammar points placed in one article at most. */
+/** Grammar point candidates per article; the stretch budget (readingEase.ts) uses at most one. */
 export const MAX_ARTICLE_POINTS = 2;
 
 export type GrammarNeed = 'struggling-card' | 'rated-hard' | 'looked-up' | 'new-card';

@@ -65,7 +65,7 @@ console.log('\nrouteOf: leech');
 }
 
 console.log('\nrouteOf: the rest');
-check('learning → deck, placed in reading', (() => { const r = m.routeOf(w({ reps: 1, stability: 1 }), now); return r.route === 'deck' && r.place; })());
+check('learning → deck, not placed (targets carry the newest, in the stretch budget)', (() => { const r = m.routeOf(w({ reps: 1, stability: 1 }), now); return r.route === 'deck' && !r.place; })());
 check('learning with many reps → deck, not placed', !m.routeOf(w({ reps: 6, stability: 1.5 }), now).place);
 check('consolidating → deck, not placed', (() => { const r = m.routeOf(w({ stability: 8, dueAt: now }), now); return r.route === 'deck' && !r.place; })());
 check('queued → deck route but never placed', !m.routeOf({ intakeStatus: 'queued' }, now).place);
@@ -82,7 +82,7 @@ console.log('\nplacementsFor');
     { id: 'solid', s: w({ stability: 8, dueAt: now }) },
   ];
   const p = m.placementsFor(items, (x) => x.s, now, 10);
-  check('order: leech, learning, maintained soonest first; consolidating left out', p.map((x) => x.item.id).join(',') === 'leech,new,mature-soon,mature-late', p.map((x) => x.item.id).join(','));
+  check('order: leech, maintained soonest first; learning and consolidating left out', p.map((x) => x.item.id).join(',') === 'leech,mature-soon,mature-late', p.map((x) => x.item.id).join(','));
   check('only the leech is glossed', p.filter((x) => x.gloss).map((x) => x.item.id).join() === 'leech');
   check('limit holds', m.placementsFor(items, (x) => x.s, now, 2).length === 2);
 }

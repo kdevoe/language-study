@@ -75,6 +75,13 @@ export interface RewriteInput {
     targetWords?: string[];
     /** Max out-of-list topic words the story may use, each force-glossed. Default 3. */
     maxTopicWords?: number;
+    /**
+     * How many target / context words to use, from the article's stretch budget
+     * (readingEase.planStretch). Absent → the old ranges (2–3, 1–2), so older
+     * eval fixtures render unchanged.
+     */
+    targetUse?: number;
+    contextUse?: number;
   };
   /**
    * Grammar points the reader is working on (docs/grammar-routing.md): a card
@@ -172,10 +179,10 @@ export function buildRewritePrompt(input: RewriteInput): string {
     const targets = lexicon.targetWords ?? [];
     const contextWords = lexicon.contextWords ?? [];
     const contextRule = contextWords.length > 0
-      ? `\n${targets.length > 0 ? 5 : 4}. CONTEXT WORDS — the reader keeps forgetting these: ${contextWords.join('、')}. Use 1–2 of them where they fit the facts naturally, and explain each one you use in a yugen-box, so the reader meets it with its meaning in a real sentence. Never bend the story to fit one.`
+      ? `\n${targets.length > 0 ? 5 : 4}. CONTEXT WORDS — the reader keeps forgetting these: ${contextWords.join('、')}. Use ${lexicon.contextUse == null ? '1–2' : lexicon.contextUse === 1 ? 'at most 1' : `at most ${lexicon.contextUse}`} of them where they fit the facts naturally, and explain each one you use in a yugen-box, so the reader meets it with its meaning in a real sentence. Never bend the story to fit one.`
       : '';
     const targetRule = targets.length > 0
-      ? `\n4. TARGET WORDS — the reader is learning these right now: ${targets.join('、')}. Use 2–3 of them where they fit the facts naturally. Do NOT explain them: no yugen-box and no gloss in the text, because meeting them bare is the practice (the reader can tap any word to look it up). Prefer a target word over a new topic word whenever either would do. Never bend the story to fit one.`
+      ? `\n4. TARGET WORDS — the reader is learning these right now: ${targets.join('、')}. Use ${lexicon.targetUse == null ? '2–3' : `at most ${lexicon.targetUse}`} of them where they fit the facts naturally. Do NOT explain them: no yugen-box and no gloss in the text, because meeting them bare is the practice (the reader can tap any word to look it up). Prefer a target word over a new topic word whenever either would do. Never bend the story to fit one.`
       : '';
     palettePrompt = `
 CONTROLLED VOCABULARY — THE MOST IMPORTANT RULE OF THIS TASK:

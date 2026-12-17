@@ -55,6 +55,22 @@ Schema files in `database/` (numbered 00-09). Key tables: `processed_news` (arti
 
 RPC `check_is_approved(email)` returns `'approved'|'waitlisted'|'not_joined'` for the beta gate.
 
+## Learning targets
+
+These are the product's difficulty targets. Every change that touches what goes into articles, songs or podcasts, or what the decks show, must be checked against them before it ships. A change that moves a number needs the measurement in its PR.
+
+- **Reading stays moderately easy.** Reading is the main way the learner reviews a large quantity of Japanese, so it must be easy enough to do a lot of.
+  - Target: about **95% of an article's content words known** (news). Below 90% it is study, not reading.
+  - Measure with `node scripts/audit-reading-ease.mjs <dir>` (it says how to export the data) before and after a change to rewrite inputs or prompts. Also run the rewrite eval (`scripts/eval-article-rewrite.mjs`).
+  - Dec 16 2026 baseline: news 91% known, long reads 85.5%, 11 of 56 articles at 95%+.
+- **One stretch budget per article.** Everything that deliberately stretches the reader shares it, rather than each feature adding its own (`_shared/readingEase.ts`). That covers the newest flashcards (target words), words they keep failing (glossed), and a grammar point.
+  - The budget is 3 per news article and 4 per long-read part. Out-of-list topic words are capped separately: 2 for news, 3 for a long-read part, each explained in a yugen-box.
+  - Review words placed in reading are words the learner nearly knows (maintained), which aren't a stretch.
+- **Flashcards don't bury the learner.** Each day's deck is sized by effort, not card count: a sure card costs 1, a forgotten or new one 3 (`_shared/dailyLoad.ts`, docs/review-load.md).
+  - The daily budget comes from the learner's own strain. At most a third of a session is hard cards.
+  - New cards follow whether recent ones are sticking. What doesn't fit waits, spread over the next days.
+  - Judge changes with `scripts/replay-daily-load.mjs`.
+
 ## Key Conventions
 
 - **Styling**: Follow `docs/design-system.md` (palette, type, spacing, motion, and shared components like the slider toggle, bottom sheet and create button). Read it before building or restyling UI, and update it when a pattern changes. In short: typography-first design using Shippori Mincho (serif) + Inter (sans-serif); zen minimalist aesthetic -- no heavy UI, shadows, or borders; colours only from the CSS variables in `index.css`; no new accent colours. Do not introduce utility CSS frameworks.

@@ -11,6 +11,7 @@ import { KATAKANA_ONLY_RE, LEXICON_MIN_WORDS, buildLexicon, pickPlacements, pick
 import { JINA_CLEAN_HEADERS, cleanExtract } from '../_shared/extractClean.ts';
 import { GRAMMAR_POINTS } from '../_shared/grammarCatalogue.ts';
 import { pointsForReading, type GrammarProgress } from '../_shared/grammarRoute.ts';
+import { planStretch, topicWordCap } from '../_shared/readingEase.ts';
 
 declare const EdgeRuntime: { waitUntil(p: Promise<unknown>): void } | undefined;
 
@@ -1397,10 +1398,20 @@ Deno.serve(async (req) => {
     // offered glossed, as context words. The cluster fallback keeps the old floor.
     let placed: PlacedWord[] = [];
     let contextWords: string[] = [];
+    // One stretch budget per article (readingEase.ts, CLAUDE.md › Learning targets):
+    // newest flashcards, failing words and a grammar point share it, so reading
+    // stays at about 95% known. Words nearly known (maintained) sit outside it.
+    const grammarAll = await grammarPromise;
+    let stretch = planStretch({ targets: 0, context: 0, grammar: grammarAll.length }, isLongform);
+    let offeredTargets: string[] = [];
     if (lexicon) {
       const targetSet = new Set(targetWords);
       placed = (await placementsPromise).filter((p) => !targetSet.has(p.word));
-      const glossed = placed.filter((p) => p.gloss).slice(0, 2);
+      const leeches = placed.filter((p) => p.gloss);
+      stretch = planStretch({ targets: targetWords.length, context: leeches.length, grammar: grammarAll.length }, isLongform);
+      // A few more targets than it should use, so it can pick ones that fit the story.
+      offeredTargets = targetWords.slice(0, stretch.targets * 2);
+      const glossed = leeches.slice(0, stretch.context);
       contextWords = glossed.map((p) => p.word);
       const bare = placed.filter((p) => !p.gloss);
       const order = [...bare.filter((p) => matchedIds.has(p.entryId)), ...bare.filter((p) => !matchedIds.has(p.entryId))];
@@ -1431,7 +1442,8 @@ Deno.serve(async (req) => {
     // (Gemini client `ai` was created above, before the JIT continuity step.)
 
     // Pass 1: Rewrite article
-    const grammarPicked = await grammarPromise;
+    const grammarPicked = grammarAll.slice(0, stretch.grammar);
+    console.log(`[process-article] Stretch budget ${stretch.budget}: ${stretch.targets} target (of ${offeredTargets.length} offered), ${stretch.context} context, ${stretch.grammar} grammar`);
     const prompt1 = buildRewritePrompt({
       title,
       sourceText,
@@ -1449,7 +1461,10 @@ Deno.serve(async (req) => {
       vocabTargets,
       clusters,
       // Review words ride the lexicon block: the router's placements.
-      lexicon: lexicon ? { words: lexicon.words, reviewWords: reviewPalette, targetWords, contextWords } : undefined,
+      lexicon: lexicon ? {
+        words: lexicon.words, reviewWords: reviewPalette, targetWords: offeredTargets, contextWords,
+        targetUse: stretch.targets, contextUse: stretch.context, maxTopicWords: topicWordCap(isLongform),
+      } : undefined,
       grammarPoints: grammarPicked.length ? grammarPicked.map(({ id }) => {
         const p = GRAMMAR_POINTS[id];
         return { pattern: p.pattern, meaning: p.meaning, example: (p.examples[0]?.ja ?? '').replace(/[【】]/g, '') };
@@ -1568,7 +1583,8 @@ Deno.serve(async (req) => {
             attempts: usage.attempts,
             promptChars: prompt1.length,
             lexiconWords: lexicon?.words.length ?? 0,
-            targetWords: lexicon ? targetWords : [],
+            targetWords: lexicon ? offeredTargets : [],
+            stretch,
           },
           // Which placed words were offered and which the rewrite used, so what
           // reading a placed word does can be measured (docs/word-routing.md).

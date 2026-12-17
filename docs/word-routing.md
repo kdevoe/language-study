@@ -13,7 +13,7 @@ A word's stage comes from synced schedule fields: intake status, FSRS stability,
 | Stage | Evidence | Reviewed in | Also placed in |
 | --- | --- | --- | --- |
 | meeting | queued | (not scheduled) | none |
-| learning | new card, or stability < 2 days | deck | reading, if reps ≤ 3 (unglossed target / review words) |
+| learning | new card, or stability < 2 days | deck | reading only as target words, inside the article's stretch budget (`docs/reading-ease.md`) |
 | consolidating | stability 2–20 days | deck | ハルカ (`<today>` note lists them for her to use) |
 | maintained | stability 20+ days | **reading**, from 3 days before due to a grace of 15% of stability (2–7 days) after it; then the deck | reading |
 | leech | 3+ lapses and stability < 7 days | **context** for 7 days after its last review (out of the deck), then the deck | reading, glossed; ハルカ |
@@ -27,7 +27,7 @@ So reading maintains well-known words, and cards build the rest.
 ## Where it applies
 
 - **Deck** (`src/services/deck.ts`): `isDue` requires `inDeck`. `deckCounts.routedOut` counts due words being reviewed by reading or in context.
-- **Articles and long reads** (`process-article`, lexicon path): review words are `pickPlacements` (topic-matched first, up to about `targetReview`). Leeches go in as glossed **context words** (rule 4/5 of the controlled-vocabulary prompt). `metadata.placements` records what was offered (`{id, w, stage}`) and what the rewrite used. The cluster fallback keeps the old stuck floor.
+- **Articles and long reads** (`process-article`, lexicon path): review words are `pickPlacements`' maintained words (topic-matched first, up to about `targetReview`); targets, leeches and grammar share one stretch budget (`readingEase.ts`). Leeches go in as glossed **context words** (rule 4/5 of the controlled-vocabulary prompt). `metadata.placements` records what was offered (`{id, w, stage}`) and what the rewrite used. The cluster fallback keeps the old stuck floor.
 - **Songs**: unglossed placements. Listening isn't a review signal, so for songs this is exposure only.
 - **Podcasts**: target words only. A listen doesn't move a schedule, so placing words there for review would do nothing.
 - **ハルカ**: `pickTutorWords`, consolidating words and leeches in context, in the fenced `<today>` note.

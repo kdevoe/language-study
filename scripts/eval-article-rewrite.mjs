@@ -140,7 +140,16 @@ async function listModels(apiKey) {
 }
 
 // ── Load the SHIPPED prompt builder (bundle the real .ts) ─────────────────────
+// The stretch budget production applies (readingEase.planStretch), so lexicon
+// fixtures are prompted the way a real article is. Set by loadPromptBuilder.
+let planStretch = null;
+let topicWordCap = null;
+
 async function loadPromptBuilder() {
+  const ease = path.join(path.dirname(TMP_BUNDLE), `.tmp-reading-ease-${process.pid}.mjs`);
+  await esbuild.build({ entryPoints: ['supabase/functions/_shared/readingEase.ts'], bundle: true, platform: 'node', format: 'esm', outfile: ease, logLevel: 'silent' });
+  ({ planStretch, topicWordCap } = await import(pathToFileURL(ease).href));
+  rmSync(ease, { force: true });
   await esbuild.build({
     entryPoints: ['supabase/functions/_shared/rewritePrompt.ts'],
     bundle: true,
@@ -195,14 +204,36 @@ function toRewriteInput(fx) {
     clusters: fx.palette.clusters,
     // Controlled-vocabulary path (phase 2): a fixture that ships `palette.lexicon`
     // ({words, reviewWords}) exercises the allowed-list prompt, which supersedes both.
-    lexicon: fx.palette.lexicon,
+    lexicon: withStretch(fx),
     // Long-form variant (design §3–4): a fixture that ships a top-level `longform`
     // ({partIndex, partCount, continuity?}) exercises the adapt-don't-summarize
     // prompt. Absent (all news fixtures) → the news prompt, byte-for-byte.
     longform: fx.longform,
     // Grammar routing: a fixture that ships top-level `grammarPoints`
     // ([{pattern, meaning, example}]) exercises the GRAMMAR PRACTICE line.
-    grammarPoints: fx.grammarPoints,
+    grammarPoints: fx.grammarPoints?.slice(0, stretchOf(fx)?.grammar ?? fx.grammarPoints.length),
+  };
+}
+
+/** The fixture's stretch plan, as process-article makes it (lexicon fixtures only). */
+function stretchOf(fx) {
+  const lx = fx.palette.lexicon;
+  if (!lx || !planStretch) return null;
+  return planStretch({ targets: lx.targetWords?.length ?? 0, context: lx.contextWords?.length ?? 0, grammar: fx.grammarPoints?.length ?? 0 }, !!fx.longform);
+}
+
+/** The lexicon block with production's stretch budget applied. */
+function withStretch(fx) {
+  const lx = fx.palette.lexicon;
+  const plan = stretchOf(fx);
+  if (!lx || !plan) return lx;
+  return {
+    ...lx,
+    targetWords: (lx.targetWords ?? []).slice(0, plan.targets * 2),
+    contextWords: (lx.contextWords ?? []).slice(0, plan.context),
+    targetUse: plan.targets,
+    contextUse: plan.context,
+    maxTopicWords: topicWordCap(!!fx.longform),
   };
 }
 
