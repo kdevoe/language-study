@@ -25,8 +25,8 @@ interface KanjiState {
   progress: Record<string, KanjiProgress>;
   newKanjiPerDay: number;
   setNewKanjiPerDay: (n: number) => void;
-  /** Pull the server rows, merge last-write-wins, push anything newer locally. Null: the pull failed. */
-  sync: (userId: string) => Promise<{ full: boolean; rows: number } | null>;
+  /** Pull the server rows, merge last-write-wins, push anything newer locally. Throws when the pull fails. */
+  sync: (userId: string) => Promise<{ full: boolean; rows: number }>;
   /** A pull is in flight (not persisted): the deck holds its first card until it lands. */
   syncing: boolean;
   /** Where the last pull left off (server synced_at, ms) and when the last full one ran. */
@@ -64,7 +64,6 @@ export const useKanjiStore = create<KanjiState>()(
         set({ syncing: true });
         const pulled = await fetchKanjiProgressSince(userId, full ? null : cursor.ts - 2 * 60 * 1000)
           .finally(() => set({ syncing: false }));
-        if (pulled == null) return null; // offline or table missing: keep local as is
         const local = get().progress;
         const merged: Record<string, KanjiProgress> = full ? {} : { ...local };
         const remote = new Map(pulled.rows.map((r) => [r.kanji, r]));

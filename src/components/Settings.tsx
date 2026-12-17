@@ -3,7 +3,7 @@ import { ChevronDown } from 'lucide-react';
 import { useAppStore, type SongFrequency } from '../services/store';
 import { useKanjiStore } from '../services/kanjiStore';
 import { useReviewLoadStore } from '../services/reviewLoad';
-import { dailyLimit, LIMIT_BOUNDS, type DeckKind } from '../services/comeback';
+import { AWAY_DAYS, dailyLimit, LIMIT_BOUNDS, type DeckKind } from '../services/comeback';
 import { rtkKanjiList } from '../data/rtkKanji';
 import { FEED_TOPICS, DEFAULT_FEED_TOPICS } from '../data/feedTopics';
 import { COVER_STYLE_MAX_CHARS, DEFAULT_COVER_STYLE, SONG_STYLES } from '../data/songStyles';
@@ -131,8 +131,9 @@ function Stepper({ value, min, max, onChange, label, editable, step = 1 }: { val
 }
 
 /**
- * Daily review limits (comeback.ts): Auto follows the learner's own pace; a set
- * number replaces it. Reviews beyond the limit wait for later days.
+ * Daily review limits (comeback.ts): Auto applies only back from a break, from the
+ * learner's own pace; a set number holds every day. Reviews beyond the limit wait
+ * for later days.
  */
 function DailyReviews({ hasKanjiDeck }: { hasKanjiDeck: boolean }) {
   const { pace, limits, setLimit } = useReviewLoadStore();
@@ -140,9 +141,9 @@ function DailyReviews({ hasKanjiDeck }: { hasKanjiDeck: boolean }) {
     { kind: 'words', label: 'Daily reviews' },
     ...(hasKanjiDeck ? [{ kind: 'kanji' as const, label: 'Daily kanji reviews' }] : []),
   ];
-  const autoText = (kind: DeckKind) => (pace[kind] == null
-    ? `Auto: ${LIMIT_BOUNDS[kind].fallback} until there's a couple of weeks of history.`
-    : `Auto: about 1.5× your usual day (${dailyLimit(kind, pace[kind])}).`);
+  const autoText = (kind: DeckKind) => `Auto: no limit day to day. Back from ${AWAY_DAYS}+ days away, ${pace[kind] == null
+    ? `${LIMIT_BOUNDS[kind].fallback} a day until there's a couple of weeks of history.`
+    : `about 1.5× your usual day (${dailyLimit(kind, pace[kind])}).`}`;
   return (
     <>
       {decks.map(({ kind, label }) => (

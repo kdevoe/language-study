@@ -77,7 +77,7 @@ export async function fetchKanjiProgress(userId: string): Promise<KanjiProgress[
  */
 export async function fetchKanjiProgressSince(
   userId: string, since: number | null,
-): Promise<{ rows: KanjiProgress[]; cursor: number | null } | null> {
+): Promise<{ rows: KanjiProgress[]; cursor: number | null }> {
   const out: KanjiProgress[] = [];
   let cursor: number | null = null;
   const PAGE = 1000;
@@ -90,10 +90,9 @@ export async function fetchKanjiProgressSince(
     const { data, error } = await query
       .order('heisig_no')
       .range(from, from + PAGE - 1);
-    if (error) {
-      console.warn('[kanji] fetch failed:', error.message);
-      return null;
-    }
+    // Thrown, not swallowed: a pull that fails quietly leaves the deck as it was,
+    // and on Dec 16 that hid 3 new kanji from the iPad all morning.
+    if (error) throw new Error(`kanji fetch failed: ${error.message}`);
     for (const row of (data ?? []) as (KanjiRow & { synced_at?: string | null })[]) {
       if (row.synced_at) cursor = Math.max(cursor ?? 0, new Date(row.synced_at).getTime());
       out.push(fromRow(row));

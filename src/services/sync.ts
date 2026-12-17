@@ -19,7 +19,7 @@ import { flushOutbox } from './outbox';
 import { useAppStore } from './store';
 import { buildKanjiDeck, kanjiDueCount, useKanjiStore } from './kanjiStore';
 import { wordDueCount } from './dueDeck';
-import { noteWelcomeBack, refreshReviewLoad } from './reviewLoad';
+import { markReviewLoadUnchecked, noteWelcomeBack, refreshReviewLoad } from './reviewLoad';
 import { useGrammarStore } from './grammarStore';
 import { reportFailure, reportSync } from './failures';
 
@@ -105,10 +105,32 @@ const grammar = oneAtATime((uid) => useGrammarStore.getState().sync(uid), QUICK_
 const introduce = oneAtATime((uid) => useKanjiStore.getState().introduceDaily(uid, Date.now()), QUICK_MS);
 
 let lastDone = 0;
+
+/**
+ * After a failed pull, try again on its own: waiting for the next open or return
+ * left a deck as it was for hours (Dec 16: a kanji pull failed overnight and the
+ * iPad showed yesterday's deck all morning). Backs off; a good sync resets it.
+ */
+const RETRY_MS = [30_000, 2 * 60_000, 5 * 60_000];
+let retry: { timer: ReturnType<typeof setTimeout> | null; tries: number } = { timer: null, tries: 0 };
+
+function retryLater(uid: string): void {
+  if (retry.timer || retry.tries >= RETRY_MS.length) return;
+  retry.timer = setTimeout(() => {
+    retry.timer = null;
+    void syncAll(uid, { trigger: 'retry' });
+  }, RETRY_MS[retry.tries++]);
+}
+
+function retryDone(): void {
+  if (retry.timer) clearTimeout(retry.timer);
+  retry = { timer: null, tries: 0 };
+}
+
 /** A start-up asked for the daily intake promotion; done after the next good word pull. */
 let promoteFor: string | null = null;
 
-export type SyncTrigger = 'start' | 'resume' | 'online';
+export type SyncTrigger = 'start' | 'resume' | 'online' | 'retry';
 
 /**
  * Push queued writes, then pull everything. Resolves true when the word pull
@@ -122,6 +144,11 @@ export async function syncAll(
   if (opts.promote) promoteFor = uid;
   if (opts.minGapMs && !words.busy(uid) && Date.now() - lastDone < opts.minGapMs) return true;
   const t0 = Date.now();
+  // Back in the app: the other device may have reviewed meanwhile, so a count
+  // under a daily limit waits for today's tally (reviewLoad.ts).
+  if (opts.trigger === 'resume') markReviewLoadUnchecked();
+  // This run stands in for any retry waiting, and a failure now backs off afresh.
+  if (opts.trigger !== 'retry') retryDone();
 
   // Writes queued offline go up first, so the pulls can't overwrite them.
   const flush = await step('flush', flushOutbox(), FLUSH_MS);
@@ -131,7 +158,7 @@ export async function syncAll(
   // A call that waits for a run in flight gets that wait on top of its own limit.
   // The review pace and today's tally (reviewLoad.ts) come with them: the
   // promotion and today's new kanji below hold back when reviews fill the day.
-  const [k, , g, w] = await Promise.all([
+  const [k, r, g, w] = await Promise.all([
     step('kanji', kanji.run(uid), QUICK_MS + kanji.waitLeft(uid)),
     step('review load', refreshReviewLoad(), QUICK_MS),
     step('grammar', grammar.run(uid), QUICK_MS + grammar.waitLeft(uid)),
@@ -155,23 +182,28 @@ export async function syncAll(
   void noteWelcomeBack('kanji', kanjiDueCount()).catch(() => {});
 
   lastDone = Date.now();
+  const ok = flush.ok && k.ok && r.ok && g.ok && w.ok;
+  if (ok) retryDone();
+  else retryLater(uid);
   // Reported: start-up, and any sync that failed, was slow or brought something in.
   // Not every quiet resume: these share the server's 200-a-day cap with failures.
   const ms = Date.now() - t0;
   const brought = (k.value?.rows ?? 0) + (w.value?.rows ?? 0) > 0;
-  if (opts.trigger === 'start' || !(flush.ok && k.ok && g.ok && w.ok) || ms > 20_000 || brought) {
+  if (opts.trigger === 'start' || !ok || ms > 20_000 || brought) {
     reportSync({
       trigger: opts.trigger ?? null,
       ms,
       steps: {
         flush: flush.ok ? flush.ms : `failed ${flush.ms}`,
         kanji: k.ok ? k.ms : `failed ${k.ms}`,
+        reviewLoad: r.ok ? r.ms : `failed ${r.ms}`,
         grammar: g.ok ? g.ms : `failed ${g.ms}`,
         words: w.ok ? w.ms : `failed ${w.ms}`,
       },
       kanjiPull: k.value ?? null,
       wordPull: w.value ?? null,
       kanjiDue: buildKanjiDeck().length,
+      ...(retry.tries > 0 ? { retry: retry.tries } : {}),
     });
   }
   return w.ok;
