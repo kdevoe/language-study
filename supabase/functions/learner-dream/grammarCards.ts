@@ -18,6 +18,8 @@ import { callTool, emptyUsage } from '../_shared/claude.ts';
 import { hasContact } from '../_shared/researchFilter.ts';
 import { dataRule, fence } from '../_shared/untrusted.ts';
 import type { RecapPattern } from './recap.ts';
+import { GRAMMAR_POINTS } from '../_shared/grammarCatalogue.ts';
+import { pointsNeedingCards, type GrammarProgress } from '../_shared/grammarRoute.ts';
 
 export interface SentenceDraft {
   before: string;
@@ -31,6 +33,8 @@ interface RuleDraft {
   pattern: string;
   rule: string;
   explain: string;
+  /** The catalogue point the rule belongs to (database/50), or null. */
+  pointId: string | null;
   /** Set when the rule is one the learner already has a card for. */
   existing: string | null;
   sentences: SentenceDraft[];
@@ -67,11 +71,11 @@ const SENTENCE_SCHEMA = {
   required: ['before', 'answer', 'wrong', 'after', 'from_slip'],
 };
 
-interface ExistingCard { id: string; pattern: string; rule: string; explain: string; sentences: { before: string; answer: string; wrong: string; after: string; shown_at: string | null }[] }
+interface ExistingCard { id: string; pattern: string; rule: string; explain: string; point_id: string | null; reps: number; lapses: number; stability: number | null; sentences: { before: string; answer: string; wrong: string; after: string; shown_at: string | null }[] }
 
 async function existingCards(admin: SupabaseClient, userId: string): Promise<ExistingCard[]> {
   const { data, error } = await admin.from('grammar_cards')
-    .select('id, pattern, rule, explain, sentences:grammar_sentences(before, answer, wrong, after, shown_at)')
+    .select('id, pattern, rule, explain, point_id, reps, lapses, stability, sentences:grammar_sentences(before, answer, wrong, after, shown_at)')
     .eq('user_id', userId).order('created_at', { ascending: false }).limit(60);
   if (error) throw error;
   return (data ?? []) as any[];
@@ -120,9 +124,13 @@ For each pattern, find the distinct rules its corrections show (one or two; a pa
   - ${NEW_POOL} sentences.
 - In either case, at least one sentence built on one of their own sentences: the corrected sentence with the blank where the changed part is, and what they wrote there as the wrong choice. Set from_slip true and copy the words of their sentence exactly. The others are fresh everyday sentences with words at their level, from_slip false.
 - pattern: the pattern's label exactly as given (the part before the parenthesis).
+- point: when the rule is about one of the grammar points listed below, its id (e.g. noni for a rule about 〜のに); otherwise empty. Most particle and word-choice rules aren't any of them: leave those empty rather than stretch.
 - When the rule is a contrast (に vs で), let the right answer differ across sentences, so the learner can't always pick the same one.
 
-${SENTENCE_RULES}`;
+${SENTENCE_RULES}
+
+Grammar points (id: pattern — meaning):
+${catalogueList()}`;
 
   const out = await callTool<{ rules: any[] }>({
     model: CLAUDE_SONNET, prompt, name: 'write_cards', maxTokens: 6000, usage,
@@ -137,6 +145,7 @@ ${SENTENCE_RULES}`;
             properties: {
               pattern: { type: 'string' },
               existing: { type: 'integer' },
+              point: { type: 'string' },
               rule: { type: 'string' },
               explain: { type: 'string' },
               sentences: { type: 'array', items: SENTENCE_SCHEMA },
@@ -240,6 +249,87 @@ ${SENTENCE_RULES}`;
   return { cards: due.length, sentences: added, drafted: all.length, costUsd: +usage.costUsd.toFixed(5) };
 }
 
+const MAX_POINT_CARDS = 2;     // cards from looked-up or HARD points per run
+
+/**
+ * Cards for catalogue points the learner rated HARD or keeps looking up in the
+ * reader, when no card covers them yet (grammarRoute.pointsNeedingCards). Built
+ * from the catalogue entry rather than from a mistake, so no sentence is a slip.
+ */
+export async function writePointCards(admin: SupabaseClient, userId: string) {
+  const { data: prefs } = await admin.from('user_preferences').select('jlpt_level, grammar_progress').eq('user_id', userId).maybeSingle();
+  const progress = (prefs?.grammar_progress ?? {}) as GrammarProgress;
+  const have = await existingCards(admin, userId);
+  const ids = pointsNeedingCards(progress, have.map((c) => ({ pointId: c.point_id, stability: c.stability, reps: c.reps, lapses: c.lapses })), MAX_POINT_CARDS);
+  if (!ids.length) return { reason: 'no point needs a card' };
+  const jlpt = prefs?.jlpt_level ? `N${prefs.jlpt_level}` : 'N5';
+  const usage = emptyUsage(CLAUDE_SONNET);
+
+  const points = ids.map((id) => GRAMMAR_POINTS[id]);
+  const pointText = points.map((p, i) => [
+    `Point ${i + 1}: ${p.pattern} — ${p.meaning}`,
+    `Built: ${p.formation.join(' ')}`,
+    `Note: ${p.note}`,
+    ...(p.partner && GRAMMAR_POINTS[p.partner] ? [`Easily mixed up with: ${GRAMMAR_POINTS[p.partner].pattern} (${GRAMMAR_POINTS[p.partner].meaning})`] : []),
+    `Examples: ${p.examples.map((e) => e.ja.replace(/[【】]/g, '')).join(' / ')}`,
+  ].join('\n')).join('\n\n');
+
+  const prompt = `You write grammar flashcards for a Japanese learner at JLPT ${jlpt}. They keep looking up these grammar points while reading, or rated them hard, so each gets a card.
+
+${pointText}
+
+A card is ONE rule and a pool of sentences that test it. Each review shows a different sentence: one short, natural Japanese sentence with one blank, and two choices for the blank, the right one and a wrong one. The back shows the answer and the rule's explanation.
+
+For each point (n = its number), write:
+- rule: what the card tests, in a few English words, at most ${MAX_RULE} characters (e.g. "のに for an outcome against expectation").
+- explain: one or two short English sentences, general enough to fit every sentence, with Japanese words inline, at most ${MAX_EXPLAIN} characters. No markup.
+- ${NEW_POOL} sentences. The wrong choice is a near miss a learner would really pick: the wrong form of the point (a bad connection), or the point it's easily mixed up with where that one doesn't fit. from_slip is always false.
+
+${SENTENCE_RULES}`;
+
+  const out = await callTool<{ cards: { n: number; rule: string; explain: string; sentences: any[] }[] }>({
+    model: CLAUDE_SONNET, prompt, name: 'write_cards', maxTokens: 4000, usage,
+    description: 'Write the grammar flashcards.',
+    schema: {
+      type: 'object',
+      properties: {
+        cards: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: { n: { type: 'integer' }, rule: { type: 'string' }, explain: { type: 'string' }, sentences: { type: 'array', items: SENTENCE_SCHEMA } },
+            required: ['n', 'rule', 'explain', 'sentences'],
+          },
+        },
+      },
+      required: ['cards'],
+    },
+  });
+
+  const seen = new Set(have.flatMap((c) => c.sentences.map((s) => squash(s.before + s.answer + s.after))));
+  const drafts: RuleDraft[] = [];
+  for (const c of (Array.isArray(out?.cards) ? out.cards : [])) {
+    const p = points[(c?.n ?? 0) - 1];
+    if (!p || drafts.some((d) => d.pointId === p.id)) continue;
+    const rule = english(c?.rule, MAX_RULE), explain = english(c?.explain, MAX_EXPLAIN);
+    if (!rule || !explain) continue;
+    const sentences = checkSentences(c?.sentences, [], seen).map((x) => ({ ...x, from_slip: false })).slice(0, NEW_POOL);
+    drafts.push({ pattern: p.pattern, rule, explain, pointId: p.id, existing: null, sentences });
+  }
+  const all = drafts.flatMap((d) => d.sentences);
+  if (!all.length) return { reason: 'no card passed checks', costUsd: +usage.costUsd.toFixed(5) };
+  const ok = await judgeSentences(all, usage);
+  let cards = 0, added = 0;
+  for (const d of drafts) {
+    const keep = d.sentences.filter((x) => ok.has(x));
+    if (keep.length < MIN_POOL) continue;
+    await insertCard(admin, userId, null, d, keep);
+    cards++;
+    added += keep.length;
+  }
+  return { points: ids, cards, sentences: added, drafted: all.length, costUsd: +usage.costUsd.toFixed(5) };
+}
+
 async function jlptOf(admin: SupabaseClient, userId: string): Promise<string> {
   const { data: prefs } = await admin.from('user_preferences').select('jlpt_level').eq('user_id', userId).maybeSingle();
   return prefs?.jlpt_level ? `N${prefs.jlpt_level}` : 'N5';
@@ -247,11 +337,11 @@ async function jlptOf(admin: SupabaseClient, userId: string): Promise<string> {
 
 /** The card, its first sentence (a slip first) copied onto it for apps that
  *  haven't updated (database/44), then its pool. */
-async function insertCard(admin: SupabaseClient, userId: string, recapId: string, r: RuleDraft, sentences: SentenceDraft[]) {
+async function insertCard(admin: SupabaseClient, userId: string, recapId: string | null, r: RuleDraft, sentences: SentenceDraft[]) {
   const ordered = [...sentences].sort((a, b) => Number(b.from_slip) - Number(a.from_slip));
   const first = ordered[0];
   const { data, error } = await admin.from('grammar_cards').insert({
-    user_id: userId, recap_id: recapId, pattern: r.pattern, rule: r.rule, explain: r.explain,
+    user_id: userId, recap_id: recapId, pattern: r.pattern, rule: r.rule, explain: r.explain, point_id: r.pointId,
     before: first.before, answer: first.answer, wrong: first.wrong, after: first.after, from_slip: first.from_slip,
   }).select('id').single();
   if (error) throw error;
@@ -263,6 +353,17 @@ async function insertSentences(admin: SupabaseClient, userId: string, cardId: st
     sentences.map((s) => ({ ...s, user_id: userId, card_id: cardId, recap_id: recapId })),
   );
   if (error) throw error;
+}
+
+/** The catalogue, one line a point, for the model to tag rules with. */
+function catalogueList(): string {
+  return Object.values(GRAMMAR_POINTS).map((p) => `${p.id}: ${p.pattern} — ${p.meaning}`).join('\n');
+}
+
+/** A catalogue point id, or null for anything else (empty, made up). */
+export function pointIdOf(v: unknown): string | null {
+  const id = typeof v === 'string' ? v.trim() : '';
+  return id && Object.hasOwn(GRAMMAR_POINTS, id) ? id : null;
 }
 
 // ── Checks ───────────────────────────────────────────────────────────────────
@@ -318,12 +419,12 @@ export function checkRules(raw: unknown, patterns: RecapPattern[], have: Existin
     if (ex) {
       if (out.some((o) => o.existing === ex.id) || ex.sentences.length >= POOL_MAX) continue;
       const room = Math.min(ADD_TO_EXISTING, POOL_MAX - ex.sentences.length);
-      out.push({ pattern: p.short, rule: ex.rule, explain: ex.explain, existing: ex.id, sentences: checkSentences(r?.sentences, p.examples, seen).slice(0, room) });
+      out.push({ pattern: p.short, rule: ex.rule, explain: ex.explain, pointId: null, existing: ex.id, sentences: checkSentences(r?.sentences, p.examples, seen).slice(0, room) });
       continue;
     }
     const rule = english(r?.rule, MAX_RULE), explain = english(r?.explain, MAX_EXPLAIN);
     if (!rule || !explain) continue;
-    out.push({ pattern: p.short, rule, explain, existing: null, sentences: checkSentences(r?.sentences, p.examples, seen).slice(0, NEW_POOL) });
+    out.push({ pattern: p.short, rule, explain, pointId: pointIdOf(r?.point), existing: null, sentences: checkSentences(r?.sentences, p.examples, seen).slice(0, NEW_POOL) });
   }
   return out;
 }

@@ -5,6 +5,7 @@
 // deno-lint-ignore-file no-explicit-any
 import { fence } from './untrusted.ts';
 import type { SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { renderGrammarRatings, type GrammarProgress } from './grammarRoute.ts';
 
 export type ItemKind = 'interest' | 'struggle' | 'grammar' | 'word' | 'personal' | 'preference' | 'level';
 
@@ -45,7 +46,7 @@ export interface Memory {
   briefDay: string | null;
   jlptLevel: number | null;
   feedTopics: string[] | null;
-  grammar: Record<string, { mastery: 'hard' | 'medium' | 'easy' }>;
+  grammar: GrammarProgress;
   tutorPrefs: { correction?: string; asides?: string };
   /** This week's recap (weekly_recaps, at most 8 days old). */
   recap: { weekEnd: string; report: WeeklyRecapReport } | null;
@@ -100,12 +101,9 @@ export async function loadMemory(admin: SupabaseClient, userId: string, digestDa
 }
 
 /** Grammar point ids the learner rated HARD / MEDIUM (the #43 panel ratings). */
-export function grammarRatings(grammar: Memory['grammar']): string {
-  const by = (m: string) => Object.entries(grammar).filter(([, v]) => v?.mastery === m).map(([k]) => k);
-  const hard = by('hard'), medium = by('medium');
-  if (!hard.length && !medium.length) return 'none rated yet';
-  return [hard.length ? `HARD: ${hard.join(', ')}` : '', medium.length ? `MEDIUM: ${medium.join(', ')}` : '']
-    .filter(Boolean).join(' · ');
+/** Their own grammar ratings apart from those inferred from lookups (grammarRoute.ts). */
+export function grammarRatings(grammar: GrammarProgress): string {
+  return renderGrammarRatings(grammar);
 }
 
 export function renderProfile(p: LearnerProfile | null, opts: { ids?: boolean } = {}): string {
@@ -122,7 +120,7 @@ export function renderProfile(p: LearnerProfile | null, opts: { ids?: boolean } 
 export function renderMemory(m: Memory, opts: { brief?: boolean } = {}): string {
   const parts = [
     `LEARNER PROFILE (v${m.profileVersion})\n${renderProfile(m.profile)}`,
-    `JLPT level: ${m.jlptLevel ? `N${m.jlptLevel}` : 'unknown'} · Grammar ratings: ${grammarRatings(m.grammar)}`,
+    `JLPT level: ${m.jlptLevel ? `N${m.jlptLevel}` : 'unknown'} · Grammar: ${grammarRatings(m.grammar)}`,
     m.digests.length
       ? `RECENT DAYS\n${m.digests.map((d) => `${d.day}: ${d.text}`).join('\n')}`
       : 'RECENT DAYS\n(none yet)',

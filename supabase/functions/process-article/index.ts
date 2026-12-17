@@ -9,6 +9,8 @@ import { actingUserId, resolveCaller } from '../_shared/auth.ts';
 import { dataRule, fence, fenceInline } from '../_shared/untrusted.ts';
 import { KATAKANA_ONLY_RE, LEXICON_MIN_WORDS, buildLexicon, pickPlacements, pickTargetWords, placedUsed, type PlacedWord } from '../_shared/readerVocab.ts';
 import { JINA_CLEAN_HEADERS, cleanExtract } from '../_shared/extractClean.ts';
+import { GRAMMAR_POINTS } from '../_shared/grammarCatalogue.ts';
+import { pointsForReading, type GrammarProgress } from '../_shared/grammarRoute.ts';
 
 declare const EdgeRuntime: { waitUntil(p: Promise<unknown>): void } | undefined;
 
@@ -603,6 +605,17 @@ ${dataRule(['title', 'snippet'])}`;
   };
 }
 
+/** Grammar points for this learner's next article (grammarRoute.pointsForReading). */
+async function pickGrammarPoints(supabase: any, userId: string, jlptLevel: number): Promise<{ id: string; need: string }[]> {
+  const [prefs, cards] = await Promise.all([
+    supabase.from('user_preferences').select('grammar_progress').eq('user_id', userId).maybeSingle(),
+    supabase.from('grammar_cards').select('point_id, stability, reps, lapses').eq('user_id', userId).not('point_id', 'is', null),
+  ]);
+  if (cards.error) throw cards.error;
+  const views = (cards.data ?? []).map((c: any) => ({ pointId: c.point_id, stability: c.stability, reps: c.reps ?? 0, lapses: c.lapses ?? 0 }));
+  return pointsForReading((prefs.data?.grammar_progress ?? {}) as GrammarProgress, views, { maxLevel: jlptLevel });
+}
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
@@ -1101,6 +1114,12 @@ Deno.serve(async (req) => {
       console.warn('[process-article] placements unavailable (continuing without):', e instanceof Error ? e.message : e);
       return [] as PlacedWord[];
     });
+    // Grammar points to practise (docs/grammar-routing.md): cards being failed,
+    // points rated HARD or looked up often, at or below this article's level.
+    const grammarPromise = pickGrammarPoints(supabase, userId, jlptLevel).catch((e) => {
+      console.warn('[process-article] grammar points unavailable (continuing without):', e instanceof Error ? e.message : e);
+      return [] as { id: string; need: string }[];
+    });
     let lexicon: { words: string[] } | undefined;
     // Stored per user (readerVocab, database/47); a live build when it's missing.
     // A build still going after LEXICON_WAIT_MS means the database is struggling:
@@ -1412,6 +1431,7 @@ Deno.serve(async (req) => {
     // (Gemini client `ai` was created above, before the JIT continuity step.)
 
     // Pass 1: Rewrite article
+    const grammarPicked = await grammarPromise;
     const prompt1 = buildRewritePrompt({
       title,
       sourceText,
@@ -1430,6 +1450,10 @@ Deno.serve(async (req) => {
       clusters,
       // Review words ride the lexicon block: the router's placements.
       lexicon: lexicon ? { words: lexicon.words, reviewWords: reviewPalette, targetWords, contextWords } : undefined,
+      grammarPoints: grammarPicked.length ? grammarPicked.map(({ id }) => {
+        const p = GRAMMAR_POINTS[id];
+        return { pattern: p.pattern, meaning: p.meaning, example: (p.examples[0]?.ja ?? '').replace(/[【】]/g, '') };
+      }) : undefined,
       // Long-form (§3–4): fidelity-leaning adapt-don't-summarize variant, with
       // continuity injected for parts after the first.
       longform: isLongform
@@ -1552,6 +1576,8 @@ Deno.serve(async (req) => {
             offered: placed.map((p) => ({ id: p.entryId, w: p.word, stage: p.stage })),
             used: placedUsed(placed, JSON.stringify(content)),
           } } : {}),
+          // Grammar points offered to the rewrite (grammarRoute.ts), with why.
+          ...(grammarPicked.length ? { grammarPlacements: grammarPicked } : {}),
         },
       }, { onConflict: 'user_id,id' });
 

@@ -29,7 +29,7 @@ import { lookup } from '../_shared/lookup.ts';
 import { hasContact } from '../_shared/researchFilter.ts';
 import { dataRule, fence } from '../_shared/untrusted.ts';
 import { writeRecap } from './recap.ts';
-import { topUpGrammarCards, writeGrammarCards } from './grammarCards.ts';
+import { topUpGrammarCards, writeGrammarCards, writePointCards } from './grammarCards.ts';
 import { callTool, emptyUsage, type Usage } from '../_shared/claude.ts';
 import {
   type LearnerBrief, type LearnerProfile, type ProfileItem,
@@ -126,18 +126,20 @@ How to keep the profile healthy (it must stay useful for months):
 - EVIDENCE, not vibes. Every line cites what supports it, with counts or dates. No evidence, no line.
 - Strength of signals: things said to ハルカ and finished articles are strong; opens and grammar ratings are medium; skips are WEAK — a skip is about that one story (timing, headline), never a dislike of its subject. Never write "dislikes X" from skips.
 - Each item's lastSeen is the latest date its evidence was confirmed. Interests not re-confirmed for ~3 weeks fade (importance down, then out).
-- Grammar: the learner's own EASY/MEDIUM/HARD ratings are the base. Add conversation evidence (patterns they got wrong or avoided). Never claim a rating changed — suggest it in the brief instead.
+- Grammar: the learner's own EASY/MEDIUM/HARD ratings are the base. Points they looked up are inferred, a hint only: looking up can be curiosity. Add conversation evidence (patterns they got wrong or avoided). Never claim a rating changed — suggest it in the brief instead.
 - Never bring back anything the learner deleted (FORGOTTEN below).
 - Associations (Kyoto trip + food → a Kyoto food story) go in the brief as ideas, never into the profile as facts.
 - Use absolute dates (YYYY-MM-DD), never "yesterday".`;
 
-/** A recap's grammar cards, then fresh sentences for pools the learner has seen
- *  through (grammarCards.ts). Either failing is logged and never fails the run. */
+/** A recap's grammar cards, cards for points the learner rated HARD or keeps
+ *  looking up, then fresh sentences for pools they've seen through
+ *  (grammarCards.ts). Any failing is logged and never fails the run. */
 async function grammarCards(admin: SupabaseClient, userId: string, recapId?: string) {
   const err = (e: unknown) => ({ error: e instanceof Error ? e.message : String(e) });
   const written = await writeGrammarCards(admin, userId, recapId).catch(err);
+  const points = await writePointCards(admin, userId).catch(err);
   const topUp = await topUpGrammarCards(admin, userId).catch(err);
-  return { ...written, topUp };
+  return { ...written, points, topUp };
 }
 
 Deno.serve(async (req) => {
@@ -264,7 +266,7 @@ ${fence('profile', renderProfile(prev?.profile ?? null, { ids: true }))}
 
 JLPT level: ${prefs.data?.jlpt_level ? `N${prefs.data.jlpt_level}` : 'unknown'}
 Chosen feed topics: ${(prefs.data?.feed_topics ?? ['world', 'technology', 'science']).join(', ')}
-Grammar ratings (from the reader's grammar panel): ${grammarRatings(prefs.data?.grammar_progress ?? {})}
+Grammar: ${grammarRatings(prefs.data?.grammar_progress ?? {})}
 Topic coverage, last 30 days (shown / opened): ${Object.entries(coverage).map(([t, c]) => `${t} ${c.shown}/${c.opened}`).join(', ') || 'none'}
 
 EARLIER DAYS
@@ -456,7 +458,7 @@ Extra for the weekly pass: be stricter. Remove lines whose evidence isn't suppor
 CURRENT PROFILE (v${prev.version})
 ${fence('profile', renderProfile(prev.profile, { ids: true }))}
 
-JLPT level: ${prefs.data?.jlpt_level ? `N${prefs.data.jlpt_level}` : 'unknown'} · Grammar ratings: ${grammarRatings(prefs.data?.grammar_progress ?? {})}
+JLPT level: ${prefs.data?.jlpt_level ? `N${prefs.data.jlpt_level}` : 'unknown'} · Grammar: ${grammarRatings(prefs.data?.grammar_progress ?? {})}
 Topic coverage, last 30 days (shown / opened): ${Object.entries(coverage).map(([t, c]) => `${t} ${c.shown}/${c.opened}`).join(', ') || 'none'}
 
 THE WEEK, DAY BY DAY
