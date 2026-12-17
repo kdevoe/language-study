@@ -3,7 +3,7 @@ import { ChevronDown } from 'lucide-react';
 import { useAppStore, type SongFrequency } from '../services/store';
 import { useKanjiStore } from '../services/kanjiStore';
 import { useReviewLoadStore } from '../services/reviewLoad';
-import { AWAY_DAYS, dailyLimit, LIMIT_BOUNDS, type DeckKind } from '../services/comeback';
+import { AWAY_DAYS, BUDGET, type DeckKind } from '../services/dailyLoad';
 import { rtkKanjiList } from '../data/rtkKanji';
 import { FEED_TOPICS, DEFAULT_FEED_TOPICS } from '../data/feedTopics';
 import { COVER_STYLE_MAX_CHARS, DEFAULT_COVER_STYLE, SONG_STYLES } from '../data/songStyles';
@@ -131,19 +131,20 @@ function Stepper({ value, min, max, onChange, label, editable, step = 1 }: { val
 }
 
 /**
- * Daily review limits (comeback.ts): Auto applies only back from a break, from the
- * learner's own pace; a set number holds every day. Reviews beyond the limit wait
- * for later days.
+ * Daily reviews (dailyLoad.ts): Auto sizes each day by effort, from the learner's
+ * own strain; a set number caps reviews every day on top of that. Reviews that
+ * don't fit wait, spread over the next days.
  */
 function DailyReviews({ hasKanjiDeck }: { hasKanjiDeck: boolean }) {
-  const { pace, limits, setLimit } = useReviewLoadStore();
+  const { budget, limits, setLimit } = useReviewLoadStore();
   const decks: { kind: DeckKind; label: string }[] = [
     { kind: 'words', label: 'Daily reviews' },
     ...(hasKanjiDeck ? [{ kind: 'kanji' as const, label: 'Daily kanji reviews' }] : []),
   ];
-  const autoText = (kind: DeckKind) => `Auto: no limit day to day. Back from ${AWAY_DAYS}+ days away, ${pace[kind] == null
-    ? `${LIMIT_BOUNDS[kind].fallback} a day until there's a couple of weeks of history.`
-    : `about 1.5× your usual day (${dailyLimit(kind, pace[kind])}).`}`;
+  // Auto's number is the budget in easy cards (a hard or new card counts about 3).
+  const autoCards = (kind: DeckKind) => Math.max(5, Math.round((budget[kind] ?? BUDGET[kind].start) / 1.2 / 5) * 5);
+  const autoText = (kind: DeckKind) => `Auto: about ${autoCards(kind)} easy cards' worth a day, fewer when many are hard or new, `
+    + `sized by how your recall holds up late in a session. Back from ${AWAY_DAYS}+ days away, new cards pause.`;
   return (
     <>
       {decks.map(({ kind, label }) => (
@@ -152,14 +153,14 @@ function DailyReviews({ hasKanjiDeck }: { hasKanjiDeck: boolean }) {
             <div style={{ ...labelStyle, margin: 0 }}>
               {label} {limits[kind] == null && <small style={smallStyle}>&nbsp;Auto</small>}
             </div>
-            <Stepper value={dailyLimit(kind, pace[kind], limits[kind])} min={5} max={500} step={5}
+            <Stepper value={limits[kind] ?? autoCards(kind)} min={5} max={500} step={5}
               onChange={(v) => setLimit(kind, v)} label={label.toLowerCase()} />
           </div>
           <div style={hintStyle}>
             {limits[kind] == null ? autoText(kind) : (
               <>Set by you. <button onClick={() => setLimit(kind, null)} style={{ background: 'none', border: 'none', padding: 0, color: 'var(--text-main)', textDecoration: 'underline', cursor: 'pointer', font: 'inherit' }}>Use Auto</button></>
             )}
-            {' '}Reviews beyond it wait for later days, and new cards pause while they do.
+            {' '}Reviews that don't fit wait, spread over the next days.
           </div>
         </div>
       ))}

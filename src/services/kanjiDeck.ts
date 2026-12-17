@@ -42,7 +42,7 @@ export function isNewKanji(p: KanjiProgress): boolean {
  * order) spread evenly among them (mixNewCards). A new kanji is always "due" — it
  * was introduced to be studied.
  */
-/** Options for today's kanji session (src/services/comeback.ts), as for the vocab deck. */
+/** Options for today's kanji session, as for the vocab deck. */
 export interface KanjiDeckOptions {
   /** Reviews shown today at most; the rest wait. */
   reviewCap?: number | null;
@@ -50,6 +50,8 @@ export interface KanjiDeckOptions {
   recall?: ((p: KanjiProgress) => number) | null;
   /** Leave today's new kanji out. */
   holdNew?: boolean;
+  /** Choose and order today's session from the candidates (reviewLoad.planDeck); the options above are then ignored. */
+  pick?: ((reviews: KanjiProgress[], fresh: KanjiProgress[]) => KanjiCard[]) | null;
 }
 
 /** Kanji reviews due now (the whole backlog). */
@@ -59,6 +61,12 @@ export function dueKanji(progress: KanjiProgress[], now: number): KanjiProgress[
 
 export function selectKanjiDeck(progress: KanjiProgress[], now: number, opts: KanjiDeckOptions = {}): KanjiCard[] {
   const reviews = dueKanji(progress, now);
+  if (opts.pick) {
+    return opts.pick(
+      reviews.sort((a, b) => (a.dueAt! - b.dueAt!) || (a.heisigNo - b.heisigNo)),
+      progress.filter(isNewKanji).sort((a, b) => a.heisigNo - b.heisigNo),
+    );
+  }
   if (opts.recall) {
     const r = new Map(reviews.map((p) => [p.kanji, opts.recall!(p)]));
     reviews.sort((a, b) => (r.get(b.kanji)! - r.get(a.kanji)!) || (a.dueAt! - b.dueAt!) || (a.heisigNo - b.heisigNo));

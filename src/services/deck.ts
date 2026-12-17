@@ -210,7 +210,7 @@ export interface DeckOptions {
    */
   reviewCap?: number | null;
   /**
-   * Welcome-back order (src/services/comeback.ts): reviews by `recall` (the chance
+   * Recall order: reviews by `recall` (the chance
    * they're still remembered), highest first, instead of most overdue first. After
    * a break the most overdue are the likeliest forgotten; the near-sure ones are
    * quick and the ones a review still saves.
@@ -218,6 +218,12 @@ export interface DeckOptions {
   recall?: ((e: DeckEntry) => number) | null;
   /** Leave new cards out today (welcome-back, or reviews fill the day's limit). */
   holdNew?: boolean;
+  /**
+   * Choose and order today's session from the candidates (due reviews most
+   * overdue first, new cards foundation-first): the daily load's planner
+   * (reviewLoad.planDeck). When set, the options above are ignored.
+   */
+  pick?: ((reviews: DeckCard[], news: DeckCard[]) => DeckCard[]) | null;
 }
 
 /**
@@ -235,6 +241,7 @@ export function selectDeck(entries: DeckEntry[], now: number, opts: DeckOptions 
     if (isDue(e, now)) reviews.push({ ...e, kind: 'review' });
     else if (isNewCard(e)) news.push({ ...e, kind: 'new' });
   }
+  if (opts.pick) return opts.pick(reviews.sort(compareDue), news.sort(compareNew));
   if (opts.recall) {
     const r = new Map(reviews.map((c) => [c.key, opts.recall!(c)]));
     reviews.sort((a, b) => (r.get(b.key)! - r.get(a.key)!) || compareDue(a, b));

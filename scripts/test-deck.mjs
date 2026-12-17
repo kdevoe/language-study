@@ -165,7 +165,7 @@ async function main() {
   check('no reviews → new cards in order', mixNewCards([], N(3)).join(' ') === 'n1 n2 n3');
   check('one review opens the run', mixNewCards(R(1), N(2)).join(' ') === 'r1 n1 n2');
 
-  console.log('\nselectDeck options — today\'s limit, welcome-back order, new cards held (comeback.ts)');
+  console.log('\nselectDeck options — today\'s limit, welcome-back order, new cards held');
   {
     const entries = [due('r1', 5), due('r2', 3), due('r3', 1), fresh('n1', { jlptLevel: 5, freqRank: 1 })];
     const capped = selectDeck(entries, NOW, { reviewCap: 2 }).map((c) => c.key).join(' ');

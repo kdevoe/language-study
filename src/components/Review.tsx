@@ -212,7 +212,7 @@ function DeckRows({ vocabDue, vocabNew, kanjiDue, kanjiNew, kanjiTotal, vocabWai
   kanjiDue: number;
   kanjiNew: number[];
   kanjiTotal: number;
-  /** Due reviews beyond today's limit (comeback.ts), waiting for later days. */
+  /** Due reviews beyond today's budget (dailyLoad.ts), waiting for later days. */
   vocabWaiting: number;
   kanjiWaiting: number;
   /** False while a count under a limit waits for today's tally (shown as –). */

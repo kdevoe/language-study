@@ -64,7 +64,7 @@ console.log('\nselectKanjiDeck');
   check('a new kanji has no prior FSRS state', m.kanjiSrsState(progress[3]) === null);
   check('a graded kanji has one', m.kanjiSrsState(progress[0])?.stability === 30);
 
-  // Today's limit and welcome-back (comeback.ts).
+  // Today's limit and recall order.
   const capped = m.selectKanjiDeck(progress, NOW, { reviewCap: 1 }).map((c) => c.kanji).join('');
   check('reviewCap keeps the first reviews in order, new kanji still mixed in', capped === '宣掛研', capped);
   const held = m.selectKanjiDeck(progress, NOW, { holdNew: true }).map((c) => c.kanji).join('');

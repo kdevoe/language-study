@@ -27,6 +27,10 @@ import { createClient, type SupabaseClient } from 'https://esm.sh/@supabase/supa
 import { resolveCaller, actingUserId } from '../_shared/auth.ts';
 import { fetchAllRows, rebuildLexicon } from '../_shared/readerVocab.ts';
 import { selectPromotions, workingLevel, type IntakeItem, type IntakeCandidate, type LevelProgress } from '../_shared/intake.ts';
+import {
+  calibrateBudget, cardEffort, daysAway, lastReturn, newCardRate, planSession, welcomeBackOn, type LoggedCard,
+} from '../_shared/dailyLoad.ts';
+import { inDeck } from '../_shared/wordStage.ts';
 
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -133,6 +137,69 @@ async function struggleRule(supabase: SupabaseClient, userId: string, rows: Map<
   return added;
 }
 
+const DAY_MS = 86_400_000;
+/** FSRS-4.5 recall after `days` at `stability`, as the app's srs.recallChance. */
+const recallAt = (stability: number, days: number) => Math.pow(1 + (19 / 81) * (Math.max(0, days) / stability), -0.5);
+
+/**
+ * Today's new-word rate, by the app's own rules (_shared/dailyLoad.ts, shared
+ * with reviewLoad.ts): the setting while recent new words are sticking,
+ * tapering to none while they aren't; none in welcome-back (3+ days away with
+ * more than a day's work due). With reviews already waiting past the day's
+ * budget, the taper has no floor of one. Days away come from the review log
+ * here (the app also counts reading time and lookups), so this side holds a
+ * little sooner.
+ */
+async function newWordRate(supabase: SupabaseClient, userId: string, tz: string, setting: number, now: Date): Promise<{ rate: number; why: string }> {
+  if (setting <= 0) return { rate: 0, why: 'paused' };
+  const today = localDate(tz, now);
+  type Log = { rating: number; stability_before: number | null; elapsed_days: number | null; reviewed_at: string; source: string };
+  const log = await fetchAllRows<Log>((from, to) => supabase.from('srs_review_log')
+    .select('rating, stability_before, elapsed_days, reviewed_at, source').eq('user_id', userId)
+    .gte('reviewed_at', new Date(now.getTime() - 28 * DAY_MS).toISOString()).order('reviewed_at').range(from, to));
+  const flash = log.filter((r) => r.source === 'flashcard');
+
+  const byDay = new Map<string, LoggedCard[]>();
+  for (const r of flash) {
+    const d = localDate(tz, new Date(r.reviewed_at));
+    if (d >= today) continue;
+    const predicted = r.stability_before != null && r.stability_before > 0 ? recallAt(r.stability_before, r.elapsed_days ?? 0) : null;
+    const card = { predicted, passed: r.rating > 1, effort: cardEffort({ recall: predicted ?? 0, isNew: predicted == null }) };
+    (byDay.get(d) ?? byDay.set(d, []).get(d)!).push(card);
+  }
+  const budget = calibrateBudget('words', [...byDay.keys()].sort().map((d) => byDay.get(d)!));
+
+  const young = flash.filter((r) => r.stability_before != null && r.stability_before > 0 && r.stability_before < 2
+    && Date.parse(r.reviewed_at) >= now.getTime() - 14 * DAY_MS);
+  const youngPass = young.length ? young.filter((r) => r.rating > 1).length / young.length : null;
+
+  const days = [...new Set(log.map((r) => localDate(tz, new Date(r.reviewed_at))))].filter((d) => d < today).sort();
+  const away = daysAway(days.length ? days[days.length - 1] : null, today);
+  const returned = lastReturn(days);
+  const returnedDaysAgo = returned ? (daysAway(returned, today) ?? -1) + 1 : null;
+
+  type Due = { stability: number; due_at: string; last_reviewed_at: string | null; reps: number | null; lapses: number | null; intake_status: string | null };
+  const due = await fetchAllRows<Due>((from, to) => supabase.from('user_word_progress')
+    .select('stability, due_at, last_reviewed_at, reps, lapses, intake_status').eq('user_id', userId)
+    .not('stability', 'is', null).lte('due_at', now.toISOString()).range(from, to));
+  const t = now.getTime();
+  const reviews = due
+    .map((w) => {
+      const dueAt = Date.parse(w.due_at);
+      const last = w.last_reviewed_at ? Date.parse(w.last_reviewed_at) : dueAt - w.stability * DAY_MS;
+      return { w, dueAt, last };
+    })
+    .filter(({ w, dueAt, last }) => w.intake_status !== 'queued' && inDeck({
+      intakeStatus: w.intake_status === 'active' ? 'active' : null, stability: w.stability, reps: w.reps, lapses: w.lapses, dueAt, lastReviewedAt: last,
+    }, t))
+    .map(({ w, last }, i) => ({ key: String(i), recall: recallAt(w.stability, (t - last) / DAY_MS), isNew: false }));
+  const backlog = reviews.reduce((n, c) => n + cardEffort(c), 0);
+  if (welcomeBackOn(away, returnedDaysAgo, backlog, budget)) return { rate: 0, why: 'welcome-back' };
+  const plan = planSession({ reviews, news: [], budget, spentToday: 0 });
+  const rate = newCardRate(setting, youngPass, young.length, plan.waiting === 0);
+  return { rate, why: rate < setting ? `young pass ${youngPass == null ? '–' : Math.round(youngPass * 100)}%, ${plan.waiting} waiting` : 'setting' };
+}
+
 async function runIntake(supabase: SupabaseClient, userId: string) {
   const { data: prefs } = await supabase.from('user_preferences')
     .select('jlpt_level, new_words_per_day, timezone').eq('user_id', userId).maybeSingle();
@@ -165,8 +232,10 @@ async function runIntake(supabase: SupabaseClient, userId: string) {
   const working = workingLevel(progress, userJlpt);
 
   const promotedToday = progressRows.filter((r) => r.promoted_at && localDate(tz, new Date(r.promoted_at)) === today).length;
-  const cap = capPref - promotedToday;
-  if (cap <= 0) return { working, promoted: [], strugglesAdded, note: capPref <= 0 ? 'paused' : 'already promoted today' };
+  // Today's rate, by the app's daily-load rules (newWordRate).
+  const rate = await newWordRate(supabase, userId, tz, capPref, now);
+  const cap = rate.rate - promotedToday;
+  if (cap <= 0) return { working, promoted: [], strugglesAdded, note: rate.rate <= 0 ? rate.why : 'already promoted today' };
 
   const lookups = new Map<string, number>();
   for (const h of await fetchAllRows<{ word_id: string }>((from, to) => supabase.from('study_history')

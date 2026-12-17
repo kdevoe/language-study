@@ -5,12 +5,12 @@ import { captureError } from './monitoring';
 import { indexedDbStorage, markHydrated } from './persistStorage';
 import { NewsArticle } from './api';
 import { sessionUserId, supabase } from './supabase';
-import { schedule, ratingForReaderEvent, readerEventMayAdvance, seedSrsFromDifficulty, type SrsState, type SrsStatus, type Rating, type AdjustReason } from './srs';
+import { recallChance, schedule, ratingForReaderEvent, readerEventMayAdvance, seedSrsFromDifficulty, type SrsState, type SrsStatus, type Rating, type AdjustReason } from './srs';
 import { decidePacing, isActiveForPacing } from './pacing';
 import { alignReading, hasKanji, loadReadingData } from './furigana';
 import { selectPromotions, workingLevel, type IntakeItem, type IntakeCandidate, type LevelProgress } from './intake';
-import { deckCounts, deckEntry } from './deck';
-import { loadFor, useReviewLoadStore } from './reviewLoad';
+import { newWordsToday, useReviewLoadStore } from './reviewLoad';
+import { cardEffort } from './dailyLoad';
 import { TOMBSTONED_WORD_IDS, RECOVERABLE_WORD_IDS } from './vocabCleanup';
 
 export type MasteryLevel = 'unseen' | 'hard' | 'medium' | 'easy';
@@ -410,6 +410,18 @@ let srsSync: { userId: string; run: Promise<WordPull>; at: number } | null = nul
  * iOS left hanging) would otherwise hand every later caller the same stuck promise.
  */
 const SRS_SYNC_STALE_MS = 11 * 60_000; // just over sync.ts's WORDS_STALE_MS
+
+const RECALL_DAY_MS = 86_400_000;
+/** A word's recall chance now: the daily load sizes and orders the deck by it. Unscheduled words rank last. */
+export function wordRecallOf(w: WordData, now: number): number {
+  if (w.stability == null || w.dueAt == null) return 0;
+  return recallChance({
+    stability: w.stability, fsrsDifficulty: w.fsrsDifficulty ?? 5, dueAt: w.dueAt,
+    lastReviewedAt: w.lastReviewedTs ?? w.lastSeenTs ?? w.dueAt - w.stability * RECALL_DAY_MS,
+    reps: w.reps ?? 0, lapses: w.lapses ?? 0,
+    status: !w.srsStatus || w.srsStatus === 'new' ? 'review' : w.srsStatus,
+  }, now);
+}
 
 export const useAppStore = create<AppState>()(
   persist(
@@ -1128,8 +1140,13 @@ export const useAppStore = create<AppState>()(
       // gate instead of double-advancing the one schedule. Rating: 1=Again 2=Hard
       // 3=Good 4=Easy.
       reviewWord: (word: string, rating: Rating, now: number) => {
-        // Today's review tally (reviewLoad.ts), counted before the deck rebuilds on this grade.
-        if (!get().sandboxMode && get().wordDatabase[word]) useReviewLoadStore.getState().countReview('words');
+        // Today's effort (reviewLoad.ts), counted before the deck rebuilds on this grade:
+        // as the server counts it from the log, by the recall chance before the grade.
+        const graded = get().wordDatabase[word];
+        if (!get().sandboxMode && graded) {
+          const isNew = graded.stability == null || !(graded.reps ?? 0);
+          useReviewLoadStore.getState().countReview('words', cardEffort({ recall: isNew ? 0 : wordRecallOf(graded, now), isNew }));
+        }
         set((state) => {
           if (state.sandboxMode) return {}; // #6: sandbox skips word-progress writes
           const current = state.wordDatabase[word];
@@ -1985,16 +2002,20 @@ export const useAppStore = create<AppState>()(
           set({ lastIntakePromotionTs: now });
         }
 
-        const capPref = state.newWordsPerDay ?? 3;
-        if (capPref <= 0) return; // 0 = new words paused
+        const setting = state.newWordsPerDay ?? 3;
+        if (setting <= 0) return; // 0 = new words paused
 
-        // Reviews fill today's limit, or welcome-back after a break (comeback.ts): a
-        // new word now only adds to tomorrow's pile, so none are promoted today.
-        // (Top-ups refill a slot an Easy freed, so they don't add load.)
+        // Today's rate (dailyLoad.newCardRate): the setting while recent new words
+        // are sticking, tapering to none while they aren't; none after a break
+        // (welcome-back). With reviews waiting past today's budget, the taper has
+        // no floor of one. Top-ups refill a slot an Easy freed, so they keep the setting.
+        let capPref = setting;
         if (!opts.topUp) {
-          const due = deckCounts(Object.entries(state.wordDatabase).map(([key, w]) => deckEntry(key, w)), now).due;
-          if (loadFor('words', due).holdNew) {
-            console.info('[store] intake: reviews fill today, no new words');
+          const { wordLoad } = await import('./dueDeck');
+          const plan = wordLoad(now);
+          capPref = newWordsToday(setting, plan.waiting === 0, plan.welcomeBack);
+          if (capPref <= 0) {
+            console.info('[store] intake: no new words today (after a break, or recent ones not sticking)');
             return;
           }
         }
