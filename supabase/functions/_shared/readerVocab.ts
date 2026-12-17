@@ -10,7 +10,7 @@
 // Katakana-only surfaces are left out of both: loanwords read for free.
 
 import type { SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2';
-import { selectPreDueFloor, type WordSignal } from './wordPriority.ts';
+import { LEARNING_DAYS, LEECH_LAPSES, LEECH_STABILITY, MATURE_DAYS, READING_GRACE_MAX, READING_LEAD_DAYS, forTutor, placementsFor, type Stage } from './wordStage.ts';
 
 export const KATAKANA_ONLY_RE = /^[ァ-ヶヽヾー・゠]+$/;
 // Prompt-size safety cap (~4k surfaces ≈ ~9k tokens) — known-first order means the
@@ -197,54 +197,89 @@ export async function pickTargetWords(supabase: SupabaseClient, userId: string, 
   return out;
 }
 
-/**
- * Up to `limit` review words: struggling (hard/medium) words in their pre-due
- * window or overdue, most urgent first — the same floor articles reserve slots
- * for — topped up with any-mastery words due within a week. Still-queued intake
- * words are never offered.
- */
-export async function pickReviewWords(supabase: SupabaseClient, userId: string, limit: number): Promise<ReviewWord[]> {
-  const PROGRESS_COLS = 'word_id, mastery_level, difficulty, times_seen, last_seen_at, due_at, stability, interval_days';
-  const intakeGate = 'intake_status.is.null,intake_status.eq.active';
-  type ProgressRow = {
-    word_id: string; mastery_level: string; difficulty: number | null; times_seen: number | null;
-    last_seen_at: string | null; due_at: string | null; stability: number | null; interval_days: number | null;
-  };
-  const weekOut = new Date(Date.now() + 7 * 86_400_000).toISOString();
-  const [{ data: stuckRows, error: e1 }, { data: dueRows, error: e2 }] = await Promise.all([
-    supabase.from('user_word_progress').select(PROGRESS_COLS)
-      .eq('user_id', userId).in('mastery_level', ['hard', 'medium']).or(intakeGate).limit(200),
-    supabase.from('user_word_progress').select(PROGRESS_COLS)
-      .eq('user_id', userId).not('due_at', 'is', null).lt('due_at', weekOut).or(intakeGate).limit(100),
-  ]);
-  if (e1 || e2) throw e1 ?? e2;
-  const toSignal = (r: ProgressRow): WordSignal => ({
-    entryId: r.word_id,
-    jlptLevel: null,
-    freqRank: null,
-    isCommon: false,
-    mastery: r.mastery_level as WordSignal['mastery'],
-    difficulty: r.difficulty ?? null,
-    timesSeen: r.times_seen ?? null,
-    lastSeenAt: r.last_seen_at ?? null,
-    dueAt: r.due_at ?? null,
-    stability: r.stability ?? null,
-    intervalDays: r.interval_days ?? null,
-  });
-  const stuck = ((stuckRows ?? []) as ProgressRow[]).map(toSignal);
-  const stuckIds = new Set(stuck.map((s) => s.entryId));
-  const due = ((dueRows ?? []) as ProgressRow[]).filter((r) => !stuckIds.has(r.word_id)).map(toSignal);
-  // Over-pick so katakana drops don't cost slots.
-  const now = Date.now();
-  const pool = [...selectPreDueFloor(stuck, now, limit + 12), ...selectPreDueFloor(due, now, limit + 12)];
-  const ids = Array.from(new Set(pool.map((s) => s.entryId)));
-  if (!ids.length) return [];
+export interface PlacedWord extends ReviewWord {
+  stage: Stage;
+  /** Explain it in a yugen-box when used: a leech, which meeting bare hasn't fixed. */
+  gloss: boolean;
+}
 
-  // Same surface rule as the lexicon (common kanji > common kana > any), so a word
-  // whose only kanji spelling is rare (しかし's 併し) is offered in kana.
-  const { data: entries, error: e3 } = await supabase
+/**
+ * Words to place in reading (docs/word-routing.md, wordStage.ts), most needed
+ * first: leeches in context (glossed), learning words, and maintained words in
+ * their reading window — the ones whose review reading takes over from the deck.
+ * Articles, long reads and songs draw their review words from this.
+ */
+export async function pickPlacements(supabase: SupabaseClient, userId: string, limit: number): Promise<PlacedWord[]> {
+  const now = Date.now();
+  const iso = (t: number) => new Date(t).toISOString();
+  const DAY = 86_400_000;
+  // A superset of every placeable word; placementsFor decides. Learning: few reps, still young.
+  // Leech: lapsed and weak. Maintained: due from the lead to the longest grace.
+  const { data: rows, error } = await supabase.from('user_word_progress')
+    .select('word_id, intake_status, stability, reps, lapses, due_at, last_reviewed_at')
+    .eq('user_id', userId)
+    // One filter: (studied) AND (placeable). Studied = active, or a legacy row
+    // with a schedule; a queued word has no stability and would flood the pull.
+    .or(`and(or(intake_status.eq.active,and(intake_status.is.null,stability.not.is.null)),or(${[
+      `and(reps.lte.3,or(stability.is.null,stability.lt.${LEARNING_DAYS}))`,
+      `and(lapses.gte.${LEECH_LAPSES},stability.lt.${LEECH_STABILITY})`,
+      `and(stability.gte.${MATURE_DAYS},due_at.gte."${iso(now - READING_GRACE_MAX * DAY)}",due_at.lte."${iso(now + READING_LEAD_DAYS * DAY)}")`,
+    ].join(',')}))`)
+    .limit(600);
+  if (error) throw error;
+  type Row = {
+    word_id: string; intake_status: 'queued' | 'active' | null; stability: number | null; reps: number | null;
+    lapses: number | null; due_at: string | null; last_reviewed_at: string | null;
+  };
+  const ms = (t: string | null) => (t ? Date.parse(t) : null);
+  // Over-pick: katakana-only words and words without a surface drop out below.
+  const picked = placementsFor((rows ?? []) as Row[], (r) => ({
+    intakeStatus: r.intake_status, stability: r.stability, reps: r.reps, lapses: r.lapses,
+    dueAt: ms(r.due_at), lastReviewedAt: ms(r.last_reviewed_at),
+  }), now, limit + 12);
+  const ids = picked.map((p) => p.item.word_id);
+  if (!ids.length) return [];
+  const { data: entries, error: e2 } = await supabase
     .from('jmdict_entries').select('id, jmdict_kanji(text, common), jmdict_kana(text, common)').in('id', ids);
-  if (e3) throw e3;
+  if (e2) throw e2;
+  const surface = new Map(((entries ?? []) as EmbeddedEntry[]).map((e) => [e.id, pickSurface(e)]));
+  const out: PlacedWord[] = [];
+  for (const p of picked) {
+    const word = surface.get(p.item.word_id);
+    if (!word || KATAKANA_ONLY_RE.test(word)) continue;
+    out.push({ entryId: p.item.word_id, word, stage: p.stage, gloss: p.gloss });
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+/** Which of the placed words a generated piece actually used (for metadata, to learn what placement does). */
+export function placedUsed(placed: { entryId: string; word: string }[], text: string): string[] {
+  return placed.filter((p) => text.includes(p.word)).map((p) => p.entryId);
+}
+
+/**
+ * Words ハルカ can use with the learner (wordStage.forTutor): consolidating words —
+ * past the first days, not yet solid, where using a word and hearing it used helps
+ * most — and leeches in context. Soonest due first.
+ */
+export async function pickTutorWords(supabase: SupabaseClient, userId: string, limit: number): Promise<ReviewWord[]> {
+  const now = Date.now();
+  const { data: rows, error } = await supabase.from('user_word_progress')
+    .select('word_id, intake_status, stability, reps, lapses, due_at, last_reviewed_at')
+    .eq('user_id', userId).eq('intake_status', 'active')
+    .gte('stability', 0).lt('stability', MATURE_DAYS)
+    .order('due_at', { ascending: true }).limit(200);
+  if (error) throw error;
+  type Row = { word_id: string; stability: number | null; reps: number | null; lapses: number | null; due_at: string | null; last_reviewed_at: string | null };
+  const ms = (t: string | null) => (t ? Date.parse(t) : null);
+  const ids = ((rows ?? []) as Row[])
+    .filter((r) => forTutor({ intakeStatus: 'active', stability: r.stability, reps: r.reps, lapses: r.lapses, dueAt: ms(r.due_at), lastReviewedAt: ms(r.last_reviewed_at) }, now))
+    .slice(0, limit + 6).map((r) => r.word_id);
+  if (!ids.length) return [];
+  const { data: entries, error: e2 } = await supabase
+    .from('jmdict_entries').select('id, jmdict_kanji(text, common), jmdict_kana(text, common)').in('id', ids);
+  if (e2) throw e2;
   const surface = new Map(((entries ?? []) as EmbeddedEntry[]).map((e) => [e.id, pickSurface(e)]));
   const out: ReviewWord[] = [];
   for (const id of ids) {

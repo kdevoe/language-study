@@ -1,5 +1,5 @@
 import { useAppStore, WordData } from './store';
-import { selectDeck, mixNewCards, deckCounts, DeckEntry } from './deck';
+import { selectDeck, mixNewCards, deckCounts, deckEntry, DeckEntry } from './deck';
 import { recallChance } from './srs';
 import { loadFor } from './reviewLoad';
 import type { Load } from './comeback';
@@ -16,16 +16,7 @@ export type Card =
 // run selectDeck, rehydrate each surviving key back to its full WordData, and
 // spread today's grammar cards evenly through it.
 function wordEntries(db: Record<string, WordData>): DeckEntry[] {
-  return Object.entries(db).map(([key, w]) => ({
-    key,
-    jlptLevel: w.jlptLevel ?? null,
-    freqRank: w.freqRank ?? null,
-    dueAt: w.dueAt ?? null,
-    reps: w.reps ?? null,
-    stability: w.stability ?? null,
-    intakeStatus: w.intakeStatus,
-    promotedTs: w.promotedTs ?? null,
-  }));
+  return Object.entries(db).map(([key, w]) => deckEntry(key, w));
 }
 
 const DAY_MS = 86_400_000;

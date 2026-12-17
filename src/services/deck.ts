@@ -16,8 +16,13 @@
 //
 // Queued words never appear — they aren't scheduled yet.
 //
+// Routing (wordStage.ts): a due word whose review happens in reading or in context
+// right now isn't due in the deck.
+//
 // This module is intentionally pure (no store/Supabase/clock access) so the deck
 // ordering is unit-testable with a standalone runner, mirroring intake.ts / srs.ts.
+
+import { inDeck } from './wordStage';
 
 /**
  * The subset of a word's fields the deck cares about. `key` is the wordDatabase
@@ -32,6 +37,32 @@ export interface DeckEntry {
   stability: number | null;
   intakeStatus?: 'queued' | 'active';
   promotedTs: number | null;
+  /** For routing (wordStage.ts): a leech or a maintained word may be reviewed outside the deck. */
+  lapses?: number | null;
+  lastReviewedAt?: number | null;
+}
+
+/** The WordData fields a DeckEntry is built from (structural, so this module stays store-free). */
+export interface DeckSource {
+  jlptLevel?: number | null; freqRank?: number | null; dueAt?: number | null; reps?: number | null;
+  stability?: number | null; intakeStatus?: 'queued' | 'active'; promotedTs?: number | null;
+  lapses?: number | null; lastReviewedTs?: number | null;
+}
+
+/** A word as the deck sees it. */
+export function deckEntry(key: string, w: DeckSource): DeckEntry {
+  return {
+    key,
+    jlptLevel: w.jlptLevel ?? null,
+    freqRank: w.freqRank ?? null,
+    dueAt: w.dueAt ?? null,
+    reps: w.reps ?? null,
+    stability: w.stability ?? null,
+    intakeStatus: w.intakeStatus,
+    promotedTs: w.promotedTs ?? null,
+    lapses: w.lapses ?? null,
+    lastReviewedAt: w.lastReviewedTs ?? null,
+  };
 }
 
 /** A card in the deck, tagged with which source put it there (drives ordering). */
@@ -49,9 +80,18 @@ export function isActive(e: DeckEntry): boolean {
   return e.intakeStatus === 'active' || e.stability != null;
 }
 
-/** A due review: active and its schedule has come due. */
+/**
+ * A due review: active, its schedule has come due, and the deck is where it's
+ * reviewed (wordStage.ts): a maintained word in its reading window is reviewed by
+ * reading it, and a leech spends a while in context, so neither is due here.
+ */
 export function isDue(e: DeckEntry, now: number): boolean {
-  return isActive(e) && e.dueAt != null && e.dueAt <= now;
+  return isActive(e) && e.dueAt != null && e.dueAt <= now && inDeck(e, now);
+}
+
+/** Due, but reviewed by reading or in context right now rather than in the deck. */
+export function isRoutedOut(e: DeckEntry, now: number): boolean {
+  return isActive(e) && e.dueAt != null && e.dueAt <= now && !inDeck(e, now);
 }
 
 /**
@@ -210,7 +250,8 @@ export function selectDeck(entries: DeckEntry[], now: number, opts: DeckOptions 
 
 /** Deck-health tallies for the study dashboard (#73). */
 export interface DeckCounts {
-  due: number;       // active, scheduled, and come due (total backlog)
+  due: number;       // active, scheduled, and come due in the deck (total backlog)
+  routedOut: number; // come due but reviewed by reading or in context (wordStage.ts)
   dueShown: number;  // reviews actually surfaced today after `reviewCap` (≤ due)
   new: number;       // promoted but never studied (reps 0) — Anki "new"
   learning: number;  // active + scheduled but neither due nor new (mid-interval)
@@ -226,11 +267,12 @@ export interface DeckCounts {
  * projects its WordData into DeckEntry and passes the clock.
  */
 export function deckCounts(entries: DeckEntry[], now: number, opts: DeckOptions = {}): DeckCounts {
-  const c: DeckCounts = { due: 0, dueShown: 0, new: 0, learning: 0, active: 0 };
+  const c: DeckCounts = { due: 0, routedOut: 0, dueShown: 0, new: 0, learning: 0, active: 0 };
   for (const e of entries) {
     if (!isEligible(e) || !isActive(e)) continue;
     c.active++;
     if (isDue(e, now)) c.due++;
+    else if (isRoutedOut(e, now)) c.routedOut++;
     else if (isNewCard(e)) c.new++;
     else c.learning++;
   }

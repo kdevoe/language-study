@@ -81,6 +81,7 @@ export function Reader({ initialArticle, onComplete, onOpenPart, bookmark, onBoo
   // looked-up word counts as clicked so grade-on-visible skips it.
   const lookup = useWordLookup({
     onWordTouched: (key) => setClickedWords(prev => new Set(prev).add(key)),
+    grades: true,
   });
 
   // ── Grade-on-visible ──────────────────────────────────────────────────────
