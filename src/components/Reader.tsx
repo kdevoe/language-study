@@ -361,6 +361,13 @@ export function Reader({ initialArticle, onComplete, onOpenPart, bookmark, onBoo
       saveWordDefinition(key, { reading: details.reading, meaning: details.meaning, surface, jlptLevel: details.jlptLevel, jlptDerived: details.jlptDerived, freqRank: details.freqRank, furiganaMap: details.furiganaMap, pos: details.pos, jmdictEntryId: entryId });
     }
     recordWordSeen(key, true);
+    // A word this article explains in a yugen-box was read with its meaning beside
+    // it: exposure, not a recall, so it isn't graded. That's how leeches are placed
+    // (docs/word-routing.md): meeting one glossed re-teaches it, and only a later
+    // bare meeting or card says whether it stuck.
+    const glossed = (useAppStore.getState().currentArticle?.blocks ?? [])
+      .some((b) => b.type === 'yugen-box' && (b.keyword === surface || b.keyword === token.lemma || b.keyword === details?.word));
+    if (glossed) return;
     // Count the read either way, but only seed a difficulty when the word is
     // dictionary-linked (entry id present). A wholly unlinkable word stays
     // ungraded rather than being guessed as hard.
