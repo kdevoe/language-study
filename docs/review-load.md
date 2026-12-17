@@ -14,7 +14,7 @@ How many flashcards each deck (words, kanji) shows a day, in what order, and whe
 Shared by the app (`src/services/dailyLoad.ts` re-exports it) and the overnight `daily-prep`.
 
 - **Effort.**
-  - A review costs 1 + 2 × (1 − recall chance): 1 for a sure card, 3 for a forgotten one.
+  - A review costs 1 + 2 × (1 − recall chance): 1 for a sure card, 3 for a forgotten one. Below a 70% recall chance it counts as hard (Dec 16: a 50% cutoff let 18 coin-flip cards open a session in a row).
   - A new card costs 3.
   - Recall chance is the FSRS-4.5 curve (`srs.recallChance`). On 600 of the learner's grades it was better calibrated than ts-fsrs's own (Brier 0.172 vs 0.177). ts-fsrs predicted 66% for cards recalled 50%.
 - **The budget.** Each deck has a daily effort budget.
@@ -27,7 +27,7 @@ Shared by the app (`src/services/dailyLoad.ts` re-exports it) and the overnight 
 - **Today's session** (`planSession`).
   - Within what's left of the budget, after effort already spent today on any device.
   - **Two likely-remembered cards to each hard one.** A card is hard if it's new or its recall chance is below 50%.
-    - Easy reviews come most at-risk first.
+    - Easy reviews come surest first, so a session opens on known cards.
     - Hard reviews come most salvageable first, then new cards in the hard slots.
     - When only hard cards are due, at least 3 are still shown, so the pile moves.
   - **What doesn't fit waits.** Home says so in one line: "あと12枚は2日に分けて。"
