@@ -94,7 +94,7 @@ ${fence('learner', learnerText.join('\n').slice(-8000))}
 
 FLASHCARD MISSES (${totalReviews} reviews this week)
 ${fence('misses', [missLines.join('\n') || '(none)', kanjiAgain.length ? `Kanji forgotten: ${kanjiAgain.slice(0, 30).join('')}` : ''].filter(Boolean).join('\n'))}
-Grammar they rated themselves: ${grammarRatings(prefs.data?.grammar_progress ?? {})}
+Grammar: ${grammarRatings(prefs.data?.grammar_progress ?? {})}
 
 GRAMMAR CARDS (from earlier recaps' patterns: the sentence, then how they did)
 ${fence('cards', cardLines || '(none this week)')}

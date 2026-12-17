@@ -200,6 +200,9 @@ function toRewriteInput(fx) {
     // ({partIndex, partCount, continuity?}) exercises the adapt-don't-summarize
     // prompt. Absent (all news fixtures) → the news prompt, byte-for-byte.
     longform: fx.longform,
+    // Grammar routing: a fixture that ships top-level `grammarPoints`
+    // ([{pattern, meaning, example}]) exercises the GRAMMAR PRACTICE line.
+    grammarPoints: fx.grammarPoints,
   };
 }
 

@@ -77,6 +77,13 @@ export interface RewriteInput {
     maxTopicWords?: number;
   };
   /**
+   * Grammar points the reader is working on (docs/grammar-routing.md): a card
+   * they keep failing, one they rated HARD, one they keep looking up. Use each
+   * once or twice where the meaning calls for it. From the app's own catalogue,
+   * not untrusted text. Absent → the prompt renders unchanged (eval baseline).
+   */
+  grammarPoints?: { pattern: string; meaning: string; example: string }[];
+  /**
    * Long-form part adaptation (docs/long-form-content-design.md §3–4, Phase B).
    * When present, the prompt switches from the news-reporter framing to a
    * fidelity-leaning "adapt, don't summarize" variant: the source segment is
@@ -205,6 +212,13 @@ VOCABULARY PALETTE (aim for ~${pctKnown}% known / ~${pctReview}% review / ~${pct
 - REVIEW words — work about ${targetReview} of these in where they fit the facts naturally: ${reviewPalette.join('、') || '(none)'}
 - NEW words — introduce about ${targetNew} of these if the topic allows, and gloss any you use in a yugen-box: ${newPalette.join('、') || '(none)'}
 Treat this palette as a GUIDE, not a quota. Never distort the facts or insert unnatural phrasing just to hit a word.`;
+  }
+
+  const grammar = input.grammarPoints ?? [];
+  if (grammar.length > 0) {
+    palettePrompt += `
+
+GRAMMAR PRACTICE — the reader is working on these grammar points: ${grammar.map((g) => `${g.pattern} (${g.meaning}; e.g. ${g.example})`).join('; ')}. Where the story genuinely calls for one, use it once or twice, in its plainest form. No explanation and no yugen-box: the reader can tap it in the text. Never bend the facts or force a sentence to fit one; leaving one out is fine.`;
   }
 
   // Shared tail rules (2–7 of the news prompt) — identical strings in both
