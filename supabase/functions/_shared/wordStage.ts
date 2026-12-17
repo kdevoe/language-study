@@ -84,8 +84,9 @@ export interface Routing {
  *    (reading past it is the review; if that doesn't happen in time, the deck);
  *  - leech, for CONTEXT_DAYS after its last review: context (out of the deck,
  *    placed in reading and offered to ハルカ, back to the deck after);
- *  - otherwise the deck. Learning words are also placed in reading: meeting a new
- *    card bare in an article anchors it.
+ *  - otherwise the deck. Learning words aren't placed as review words: the
+ *    newest of them reach reading only as target words, inside the article's
+ *    stretch budget (readingEase.ts), so reading stays about 95% known.
  */
 export function routeOf(w: StageInput, now: number): Routing {
   const stage = stageOf(w);
@@ -102,7 +103,6 @@ export function routeOf(w: StageInput, now: number): Routing {
     if (until != null && now < until) return { stage, route: 'context', place: true, until };
     return { stage, route: 'deck', place: false, until: null };
   }
-  if (stage === 'learning') return { stage, route: 'deck', place: (w.reps ?? 0) <= 3, until: null };
   return { stage, route: 'deck', place: false, until: null };
 }
 
@@ -111,7 +111,7 @@ export function inDeck(w: StageInput, now: number): boolean {
   return routeOf(w, now).route === 'deck';
 }
 
-/** Placement order: leeches first (they need context most), then new cards, then maintained words by due date. */
+/** Placement order: leeches first (they need context most), then maintained words by due date. */
 const PLACE_RANK: Record<Stage, number> = { leech: 0, learning: 1, maintained: 2, consolidating: 3, meeting: 4 };
 
 export interface Placement<T> {
@@ -122,8 +122,8 @@ export interface Placement<T> {
 }
 
 /**
- * The words to place in reading, most needed first: leeches in context, learning
- * words (≤ 3 reps), maintained words in their reading window, soonest due first.
+ * The words to place in reading, most needed first: leeches in context, then
+ * maintained words in their reading window, soonest due first.
  */
 export function placementsFor<T>(items: T[], view: (t: T) => StageInput, now: number, limit: number): Placement<T>[] {
   const picked: { p: Placement<T>; due: number }[] = [];

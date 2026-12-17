@@ -10,7 +10,7 @@
 // Katakana-only surfaces are left out of both: loanwords read for free.
 
 import type { SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2';
-import { LEARNING_DAYS, LEECH_LAPSES, LEECH_STABILITY, MATURE_DAYS, READING_GRACE_MAX, READING_LEAD_DAYS, forTutor, placementsFor, type Stage } from './wordStage.ts';
+import { LEECH_LAPSES, LEECH_STABILITY, MATURE_DAYS, READING_GRACE_MAX, READING_LEAD_DAYS, forTutor, placementsFor, type Stage } from './wordStage.ts';
 
 export const KATAKANA_ONLY_RE = /^[ァ-ヶヽヾー・゠]+$/;
 // Prompt-size safety cap (~4k surfaces ≈ ~9k tokens) — known-first order means the
@@ -213,15 +213,13 @@ export async function pickPlacements(supabase: SupabaseClient, userId: string, l
   const now = Date.now();
   const iso = (t: number) => new Date(t).toISOString();
   const DAY = 86_400_000;
-  // A superset of every placeable word; placementsFor decides. Learning: few reps, still young.
-  // Leech: lapsed and weak. Maintained: due from the lead to the longest grace.
+  // A superset of every placeable word; placementsFor decides. Leech: lapsed and weak. Maintained: due from the lead to the longest grace.
   const { data: rows, error } = await supabase.from('user_word_progress')
     .select('word_id, intake_status, stability, reps, lapses, due_at, last_reviewed_at')
     .eq('user_id', userId)
     // One filter: (studied) AND (placeable). Studied = active, or a legacy row
     // with a schedule; a queued word has no stability and would flood the pull.
     .or(`and(or(intake_status.eq.active,and(intake_status.is.null,stability.not.is.null)),or(${[
-      `and(reps.lte.3,or(stability.is.null,stability.lt.${LEARNING_DAYS}))`,
       `and(lapses.gte.${LEECH_LAPSES},stability.lt.${LEECH_STABILITY})`,
       `and(stability.gte.${MATURE_DAYS},due_at.gte."${iso(now - READING_GRACE_MAX * DAY)}",due_at.lte."${iso(now + READING_LEAD_DAYS * DAY)}")`,
     ].join(',')}))`)
