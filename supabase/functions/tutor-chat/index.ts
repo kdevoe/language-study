@@ -29,6 +29,7 @@ import { CLAUDE_HAIKU, RESEARCH_MODEL, TUTOR_MODEL } from '../_shared/models.ts'
 import { addUsage, anthropic, callTool, emptyUsage, type Usage } from '../_shared/claude.ts';
 import { loadMemory, renderMemory } from '../_shared/learner.ts';
 import { dataRule, fence, fenceInline } from '../_shared/untrusted.ts';
+import { pickTutorWords } from '../_shared/readerVocab.ts';
 
 declare const EdgeRuntime: { waitUntil(p: Promise<unknown>): void } | undefined;
 import { lookup } from '../_shared/lookup.ts';
@@ -95,6 +96,7 @@ What you know and can do:
 - Each of their messages starts with a <time> note: their local time, and how long since the last message when it's been a while. Let it shape you like it would a friend: after a few hours, a fresh greeting fits and the earlier topic is no longer the thread; late at night, keep it light.
 - Conversations wander. When they change the subject, go with it happily; don't pull them back to the earlier topic or ask why they switched.
 - Photos: they can send you a photo. You see the image itself only on the turn it arrives; after that it's a <photo> note (any text in it word for word, then a description), so take in what you need on that first turn. Answer the way the photo asks. Something to read (a menu, a sign, a page, their handwriting): read it and help with it at their level. Something from their life (a hike, a meal, their street): react like a friend, ask about it, and name a thing or two in it in Japanese; save_note what it tells you about them. Never guess who a person in a photo is.
+- The <today> note may list words they're consolidating. Use one or two of them naturally when the conversation allows, and leave room for them to use them too. Never list, drill or quiz them unless they ask.
 - If the <today> note says they're back after days away, welcome them back warmly with no guilt about the break, and don't quiz them on older material unless they ask.
 - <screen> notes in the conversation say what is on their screen when they open you. Help with that if it's what they're asking about. On an unrevealed flashcard you only see the prompt side: give hints, never the answer.
 - Tools: look words up before explaining a sense you're unsure of; fetch the article/podcast/song text when you need more than the screen note; save_note for lasting things they tell you (a trip, their job, a recurring mistake, how they like to be corrected); record_usage when they use a target word well or wrongly; add_to_deck when a new word comes up that they'd want to keep; suggest_grammar_rating only when the conversation gives clear evidence (it's a suggestion they confirm, never a change); request_content when they ask for a podcast or a long read on something (both research the topic themselves).
@@ -549,7 +551,7 @@ function validTz(tz: unknown): string {
  */
 async function todaySoFar(admin: SupabaseClient, userId: string, day: string, tz: string): Promise<string | null> {
   const since = new Date(Date.now() - 30 * 3600_000).toISOString();   // covers any local day; filtered below
-  const [arts, eps, plays, lastDay] = await Promise.all([
+  const [arts, eps, plays, lastDay, working] = await Promise.all([
     admin.from('processed_news').select('id, title, read_at, finished_at').eq('user_id', userId)
       .not('title', 'is', null).or(`read_at.gt.${since},finished_at.gt.${since}`).limit(40),
     admin.from('podcast_episodes').select('id, title, listened_at').eq('user_id', userId).gt('listened_at', since).limit(20),
@@ -557,6 +559,8 @@ async function todaySoFar(admin: SupabaseClient, userId: string, day: string, tz
     // The last day before today they used the app (database/37), for a welcome back.
     admin.from('daily_activity').select('day').eq('user_id', userId).lt('day', day)
       .order('day', { ascending: false }).limit(1).maybeSingle(),
+    // Words they're consolidating (docs/word-routing.md): hers to use where they fit.
+    pickTutorWords(admin, userId, 6).catch(() => []),
   ]);
   const lastActive = (lastDay.data as { day?: string } | null)?.day ?? null;
   const away = lastActive ? Math.round((Date.parse(`${day}T00:00:00Z`) - Date.parse(`${lastActive}T00:00:00Z`)) / 86_400_000) - 1 : 0;
@@ -585,9 +589,11 @@ async function todaySoFar(admin: SupabaseClient, userId: string, day: string, tz
   const welcome = away >= 3
     ? `Back after ${away} days away (last used the app ${lastActive}). The app is easing their flashcard reviews back in, a day's worth at a time.`
     : null;
-  if (!items.length) return welcome;
+  const words = working.length ? `Words they're consolidating: ${working.map((w) => w.word).join('、')}` : null;
+  const head = [welcome, words].filter(Boolean).join('\n');
+  if (!items.length) return head || null;
   items.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
-  return `${welcome ? `${welcome}\n` : ''}Today so far (${day}):\n${items.map((i) => i.line).join('\n')}`;
+  return `${head ? `${head}\n` : ''}Today so far (${day}):\n${items.map((i) => i.line).join('\n')}`;
 }
 
 async function runTurn(opts: {

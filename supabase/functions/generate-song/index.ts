@@ -34,7 +34,7 @@ import {
   type SongPlan,
   type SongStyle,
 } from '../_shared/songPrompt.ts';
-import { buildLexicon, pickReviewWords, pickTargetWords, LEXICON_MIN_WORDS } from '../_shared/readerVocab.ts';
+import { buildLexicon, pickPlacements, pickTargetWords, LEXICON_MIN_WORDS } from '../_shared/readerVocab.ts';
 
 declare const EdgeRuntime: { waitUntil(p: Promise<unknown>): void } | undefined;
 
@@ -125,7 +125,11 @@ async function runWriteStage(supabase: SupabaseClient, songId: string) {
     const { data: prefs } = await supabase.from('user_preferences').select('jlpt_level').eq('user_id', song.user_id).maybeSingle();
     const [lexicon, review, targets, recentTitles, history] = await Promise.all([
       buildLexicon(supabase, song.user_id).catch((e) => { console.warn('[generate-song] lexicon failed:', e); return [] as string[]; }),
-      pickReviewWords(supabase, song.user_id, REVIEW_WORDS).catch((e) => { console.warn('[generate-song] review words failed:', e); return []; }),
+      // The router's placements (docs/word-routing.md), minus the glossed ones: a lyric
+      // can't explain a word. Listening isn't a review signal, so this is exposure only.
+      pickPlacements(supabase, song.user_id, REVIEW_WORDS + 4)
+        .then((p) => p.filter((w) => !w.gloss).slice(0, REVIEW_WORDS))
+        .catch((e) => { console.warn('[generate-song] placements failed:', e); return []; }),
       // This week's new cards (intake v2 target words): two lead the review list.
       pickTargetWords(supabase, song.user_id, 2).catch(() => []),
       song.theme ? Promise.resolve([] as string[]) : recentReadTitles(supabase, song.user_id),

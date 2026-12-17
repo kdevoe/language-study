@@ -57,8 +57,16 @@ export interface RewriteInput {
   lexicon?: {
     /** Allowed content words (surfaces), known-first. */
     words: string[];
-    /** Pre-due SRS review words to weave in (~targetReview of them). */
+    /**
+     * Words to weave in (~targetReview of them), unglossed: the router's placements
+     * (docs/word-routing.md) — reading one past is its review.
+     */
     reviewWords: string[];
+    /**
+     * Words the reader keeps forgetting (leeches in context): use 1–2 where they
+     * fit, each explained in a yugen-box. A bare meeting hasn't fixed these.
+     */
+    contextWords?: string[];
     /**
      * The reader's newest flashcards (docs/intake-v2-spec.md, Change 4): use 2–3
      * where they fit, NOT glossed: meeting them bare is the practice, and reading
@@ -155,6 +163,10 @@ export function buildRewritePrompt(input: RewriteInput): string {
   if (lexicon && lexicon.words.length > 0) {
     const maxTopic = lexicon.maxTopicWords ?? 3;
     const targets = lexicon.targetWords ?? [];
+    const contextWords = lexicon.contextWords ?? [];
+    const contextRule = contextWords.length > 0
+      ? `\n${targets.length > 0 ? 5 : 4}. CONTEXT WORDS — the reader keeps forgetting these: ${contextWords.join('、')}. Use 1–2 of them where they fit the facts naturally, and explain each one you use in a yugen-box, so the reader meets it with its meaning in a real sentence. Never bend the story to fit one.`
+      : '';
     const targetRule = targets.length > 0
       ? `\n4. TARGET WORDS — the reader is learning these right now: ${targets.join('、')}. Use 2–3 of them where they fit the facts naturally. Do NOT explain them: no yugen-box and no gloss in the text, because meeting them bare is the practice (the reader can tap any word to look it up). Prefer a target word over a new topic word whenever either would do. Never bend the story to fit one.`
       : '';
@@ -163,7 +175,7 @@ CONTROLLED VOCABULARY — THE MOST IMPORTANT RULE OF THIS TASK:
 The reader knows ONLY the words in the ALLOWED LIST below. Every content word you write (nouns, verbs, adjectives, adverbs) MUST come from the ALLOWED LIST, with exactly these exceptions:
 1. Proper nouns and katakana loanwords — always fine.
 2. TOPIC WORDS: if the story cannot be told without a specific word that is not in the list, you may use up to ${maxTopic} such words TOTAL — and you MUST explain each one in a yugen-box. When you have a choice, pick the plainest, most common word that works.
-3. REVIEW WORDS — work about ${targetReview} of these in where they fit the facts naturally: ${lexicon.reviewWords.join('、') || '(none)'}${targetRule}
+3. REVIEW WORDS — work about ${targetReview} of these in where they fit the facts naturally: ${lexicon.reviewWords.join('、') || '(none)'}${targetRule}${contextRule}
 When an idea's precise word is not allowed, REPHRASE the idea with allowed words (e.g. 費用→お金を払う, 民間の→普通の, 幼い→小さい). Simpler, longer phrasing built from allowed words ALWAYS beats one precise disallowed word. Grammar particles and auxiliaries are unrestricted; keep grammar at ${jlptStr}.
 
 ALLOWED LIST:

@@ -9,7 +9,7 @@ import { schedule, ratingForReaderEvent, readerEventMayAdvance, seedSrsFromDiffi
 import { decidePacing, isActiveForPacing } from './pacing';
 import { alignReading, hasKanji, loadReadingData } from './furigana';
 import { selectPromotions, workingLevel, type IntakeItem, type IntakeCandidate, type LevelProgress } from './intake';
-import { deckCounts } from './deck';
+import { deckCounts, deckEntry } from './deck';
 import { loadFor, useReviewLoadStore } from './reviewLoad';
 import { TOMBSTONED_WORD_IDS, RECOVERABLE_WORD_IDS } from './vocabCleanup';
 
@@ -378,6 +378,20 @@ function capIds(ids: string[], max = MAX_TRACKED_ARTICLE_IDS): string[] {
 
 /** Increment `dayKey`'s review-event tally and prune to the rolling window. Pure;
  * ISO date keys sort chronologically, so the oldest keys drop first. */
+/**
+ * The day a grade counts for in the once-a-day gate (lastAdjustedDay vs
+ * readerEventMayAdvance): the learner's local day. It was the UTC day, which for
+ * a learner in California turned over at 4 pm, so a morning flashcard and an
+ * evening read of the same word counted as two days.
+ */
+function gradeDay(t = Date.now()): string {
+  const d = new Date(t);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+/** The UTC day: reviewsByDay and uniqueDaysSeen are keyed by it everywhere they're read. */
+const utcDay = (t: number): string => new Date(t).toISOString().split('T')[0];
+
 function bumpReviewDay(byDay: Record<string, number>, dayKey: string): Record<string, number> {
   const next = { ...byDay, [dayKey]: (byDay[dayKey] ?? 0) + 1 };
   const keys = Object.keys(next);
@@ -761,7 +775,7 @@ export const useAppStore = create<AppState>()(
           // Shared daily-dedup gate (#71): the same rule the flashcard path stamps
           // into `lastAdjustedDay`, so a passive read never double-counts on top of
           // a same-day read OR a deliberate flashcard/manual review of this word.
-          const today = new Date().toISOString().split('T')[0];
+          const today = gradeDay();
           if (!readerEventMayAdvance(event, current.lastAdjustedDay, current.lastAdjustReason, today)) return {};
 
           // First contact (no prior numeric difficulty) seeds from the word's JLPT
@@ -877,7 +891,7 @@ export const useAppStore = create<AppState>()(
             },
             // #73: this read advanced the schedule (the daily gate above passed), so
             // it counts as one review event for the dashboard's activity history.
-            reviewsByDay: bumpReviewDay(state.reviewsByDay, today),
+            reviewsByDay: bumpReviewDay(state.reviewsByDay, utcDay(now)),
             ...(refund ? { intakeRefunds: refundTally(state, now) } : {}),
           };
         }),
@@ -889,7 +903,7 @@ export const useAppStore = create<AppState>()(
         set((state) => {
           if (state.sandboxMode) return {}; // #6: sandbox skips word-progress writes
           const current = state.wordDatabase[word] || { reading: '', meaning: '', mastery: 'unseen', timesSeen: 0, uniqueDaysSeen: [], lastSeenTs: 0, streak: 0, intakeStatus: 'queued' as const };
-          const today = new Date().toISOString().split('T')[0];
+          const today = gradeDay();
           const now = Date.now();
           const difficulty = level === 'unseen' ? null : difficultyForBucket(level);
 
@@ -988,7 +1002,7 @@ export const useAppStore = create<AppState>()(
           if (state.sandboxMode) return {}; // #6: sandbox skips word-progress writes
           const key = candidate.entryId;
           const now = Date.now();
-          const today = new Date(now).toISOString().split('T')[0];
+          const today = gradeDay(now);
           const existing = state.wordDatabase[key];
           // Already actively scheduled (raced with a promotion or a sync from
           // another device) — don't clobber a live schedule with a triage tap.
@@ -1030,9 +1044,9 @@ export const useAppStore = create<AppState>()(
           const seen: WordData = {
             ...base,
             timesSeen: (base.timesSeen ?? 0) + 1,
-            uniqueDaysSeen: base.uniqueDaysSeen?.includes(today)
+            uniqueDaysSeen: base.uniqueDaysSeen?.includes(utcDay(now))
               ? base.uniqueDaysSeen
-              : [...(base.uniqueDaysSeen ?? []), today],
+              : [...(base.uniqueDaysSeen ?? []), utcDay(now)],
             lastSeenTs: now,
           };
 
@@ -1153,7 +1167,7 @@ export const useAppStore = create<AppState>()(
           const difficulty = clampDifficulty(baseDifficulty + nudge[rating]);
           const mastery = bucketForDifficulty(difficulty);
 
-          const today = new Date(now).toISOString().split('T')[0];
+          const today = gradeDay(now);
           // Easy refund (intake v2, Change 3): Easy on a new card's first-ever grade
           // means it was already known, so it gives back its daily slot (promotedTs
           // cleared → the cross-device cap count drops) and a replacement is promoted
@@ -1222,7 +1236,7 @@ export const useAppStore = create<AppState>()(
               [word]: updatedWord
             },
             // #73: a flashcard grade always advances the schedule → one review event.
-            reviewsByDay: bumpReviewDay(state.reviewsByDay, today),
+            reviewsByDay: bumpReviewDay(state.reviewsByDay, utcDay(now)),
             ...(refund ? { intakeRefunds: refundTally(state, now) } : {}),
           };
         });
@@ -1978,10 +1992,7 @@ export const useAppStore = create<AppState>()(
         // new word now only adds to tomorrow's pile, so none are promoted today.
         // (Top-ups refill a slot an Easy freed, so they don't add load.)
         if (!opts.topUp) {
-          const due = deckCounts(Object.entries(state.wordDatabase).map(([key, w]) => ({
-            key, jlptLevel: w.jlptLevel ?? null, freqRank: w.freqRank ?? null, dueAt: w.dueAt ?? null,
-            reps: w.reps ?? null, stability: w.stability ?? null, intakeStatus: w.intakeStatus, promotedTs: w.promotedTs ?? null,
-          })), now).due;
+          const due = deckCounts(Object.entries(state.wordDatabase).map(([key, w]) => deckEntry(key, w)), now).due;
           if (loadFor('words', due).holdNew) {
             console.info('[store] intake: reviews fill today, no new words');
             return;

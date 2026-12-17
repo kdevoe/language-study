@@ -215,10 +215,14 @@ async function runIntake(supabase: SupabaseClient, userId: string) {
       mastery_level: row?.mastery_level && row.mastery_level !== 'unseen' ? row.mastery_level : bucket(difficulty),
       reps: 0,
     };
-    const { error } = row
-      ? await supabase.from('user_word_progress').update(fields).eq('user_id', userId).eq('word_id', w.entryId).eq('intake_status', 'queued')
-      : await supabase.from('user_word_progress').insert({ user_id: userId, word_id: w.entryId, times_seen: 0, ...fields });
+    // Queued includes a row with no status (selected as queued above): matching only
+    // 'queued' updated nothing for those, with no error, and still reported them.
+    const { data: wrote, error } = row
+      ? await supabase.from('user_word_progress').update(fields).eq('user_id', userId).eq('word_id', w.entryId)
+        .or('intake_status.is.null,intake_status.eq.queued').select('word_id')
+      : await supabase.from('user_word_progress').insert({ user_id: userId, word_id: w.entryId, times_seen: 0, ...fields }).select('word_id');
     if (error) { console.warn('[daily-prep] promote failed:', w.entryId, error.message); continue; }
+    if (!wrote?.length) continue; // promoted meanwhile (another device), nothing written
     promoted.push(`${w.surface ?? w.entryId} (${w.score.toFixed(1)})`);
   }
   return { working, promoted, strugglesAdded };

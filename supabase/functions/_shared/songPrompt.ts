@@ -66,7 +66,7 @@ export interface SongPromptInput {
   theme?: string;
   /** The reader's known lexicon (readerVocab.buildLexicon), the ALLOWED LIST. */
   lexicon?: string[];
-  /** Struggling words to slip in where they fit (readerVocab.pickReviewWords). */
+  /** Words the router places in reading, to slip in where they fit (readerVocab.pickPlacements). */
   reviewWords?: string[];
   /** Automatic songs: titles of recently read articles, for a theme idea. */
   recentTitles?: string[];

@@ -11,7 +11,8 @@ import { isOffline } from '../services/connectivity';
 // Word / sentence lookup shared by the Reader and the podcast player: tapping a
 // token opens WordModal, records the lookup against SRS (a lookup means the word
 // wasn't known), and lazily fetches the grammar insight; tapping a sentence end
-// translates it. Extracted from Reader.tsx (docs/podcast-design.md §6.3).
+// translates it. Extracted from Reader.tsx (docs/podcast-design.md §6.3). Only the
+// reader's lookups grade the word (the `grades` option).
 //
 // Grammar (#43): a grammar piece (ば, なりません, ので) opens the grammar panel
 // instead, and a word that takes part in a point lists it under PATTERNS. Grammar
@@ -41,7 +42,16 @@ export interface SelectedSentence {
   id: string;
 }
 
-export function useWordLookup({ onWordTouched }: { onWordTouched?: (key: string) => void } = {}) {
+export function useWordLookup({ onWordTouched, grades = false }: {
+  onWordTouched?: (key: string) => void;
+  /**
+   * A lookup here grades the word (FSRS Again, difficulty up). Only the reader: a
+   * tap in ハルカ's chat, a podcast transcript, song lyrics or a heading is often
+   * curiosity, not a forgotten word (Dec 16). Those still record the lookup, which
+   * raises the word's intake priority.
+   */
+  grades?: boolean;
+} = {}) {
   const [selectedWord, setSelectedWord] = useState<WordDetails | null>(null);
   const [selectedSentence, setSelectedSentence] = useState<SelectedSentence | null>(null);
   const [drawerAnchor, setDrawerAnchor] = useState<'top' | 'bottom'>('bottom');
@@ -64,6 +74,9 @@ export function useWordLookup({ onWordTouched }: { onWordTouched?: (key: string)
   const setWordMastery = useAppStore((s) => s.setWordMastery);
   const setGrammarMastery = useAppStore((s) => s.setGrammarMastery);
   const applyDifficultyEvent = useAppStore((s) => s.applyDifficultyEvent);
+  const gradeLookup = (key: string, jlptLevel?: number | null) => {
+    if (grades) applyDifficultyEvent(key, 'click', jlptLevel);
+  };
   const mergeWordRecords = useAppStore((s) => s.mergeWordRecords);
   const insightSeq = useRef(0);
 
@@ -155,8 +168,8 @@ export function useWordLookup({ onWordTouched }: { onWordTouched?: (key: string)
     setWordPatterns(patterns ?? []);
     setActiveHighlightId(tokenId);
     saveWordDefinition(key, { ...details, surface: details.word });
-    // Looking a word up means it wasn't known: nudge its difficulty up.
-    applyDifficultyEvent(key, 'click', details.jlptLevel);
+    // Looking a word up in the reader means it wasn't known: nudge its difficulty up.
+    gradeLookup(key, details.jlptLevel);
 
     loadGrammarInsight(details.word, sentText, key, undefined, patterns);
   };
@@ -182,7 +195,7 @@ export function useWordLookup({ onWordTouched }: { onWordTouched?: (key: string)
     // Self-healing: If we have local data but it's missing important metadata (JLPT or JMDict ID),
     // we allow the lookup to proceed to enrich the entry.
     if (localData && localData.meaning && localData.meaning !== 'Implicitly parsed context' && localData.jlptLevel && localData.jmdictEntryId) {
-      applyDifficultyEvent(key, 'click', localData.jlptLevel);
+      gradeLookup(key, localData.jlptLevel);
       setSelectedWord({
         word,
         reading: localData.reading,
@@ -239,7 +252,7 @@ export function useWordLookup({ onWordTouched }: { onWordTouched?: (key: string)
       // Cache initial quick data
       saveWordDefinition(canonKey, { ...combinedInitial, surface: word });
       // Now that the JLPT level is known, nudge difficulty up for this lookup.
-      applyDifficultyEvent(canonKey, 'click', quickDef.jlptLevel);
+      gradeLookup(canonKey, quickDef.jlptLevel);
       setIsModalLoading(false);
     } catch (err) {
       console.error("Word lookup failed:", err);

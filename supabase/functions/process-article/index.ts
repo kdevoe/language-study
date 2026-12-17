@@ -7,7 +7,7 @@ import { classifyBucket, compareByProximity, compareKnown, selectPreDueFloor, ty
 import { buildRewritePrompt } from '../_shared/rewritePrompt.ts';
 import { actingUserId, resolveCaller } from '../_shared/auth.ts';
 import { dataRule, fence, fenceInline } from '../_shared/untrusted.ts';
-import { KATAKANA_ONLY_RE, LEXICON_MIN_WORDS, buildLexicon, pickTargetWords } from '../_shared/readerVocab.ts';
+import { KATAKANA_ONLY_RE, LEXICON_MIN_WORDS, buildLexicon, pickPlacements, pickTargetWords, placedUsed, type PlacedWord } from '../_shared/readerVocab.ts';
 import { JINA_CLEAN_HEADERS, cleanExtract } from '../_shared/extractClean.ts';
 
 declare const EdgeRuntime: { waitUntil(p: Promise<unknown>): void } | undefined;
@@ -1095,6 +1095,12 @@ Deno.serve(async (req) => {
       console.warn('[process-article] target words unavailable (continuing without):', e instanceof Error ? e.message : e);
       return [];
     });
+    // Words the router places in reading (docs/word-routing.md): leeches in context,
+    // learning words, maintained words whose review reading takes over from the deck.
+    const placementsPromise = pickPlacements(supabase, userId, 30).catch((e) => {
+      console.warn('[process-article] placements unavailable (continuing without):', e instanceof Error ? e.message : e);
+      return [] as PlacedWord[];
+    });
     let lexicon: { words: string[] } | undefined;
     // Stored per user (readerVocab, database/47); a live build when it's missing.
     // A build still going after LEXICON_WAIT_MS means the database is struggling:
@@ -1185,7 +1191,9 @@ Deno.serve(async (req) => {
       // (katakana drops + alignment need options); cap the cluster pool at 30.
       inWindowStuck = selectPreDueFloor(stuckSignals, Date.now(), stuckFloor + 12);
       const inWindowAll = selectPreDueFloor([...stuckSignals, ...dueSignals], Date.now(), 30);
-      const poolIds = Array.from(new Set([...inWindowAll, ...inWindowStuck].map((s) => s.entryId)));
+      // The router's placements join the pool, so they can be matched to the story too.
+      const placedIds = lexicon ? (await placementsPromise).map((p) => p.entryId) : [];
+      const poolIds = Array.from(new Set([...placedIds, ...inWindowAll, ...inWindowStuck].map((s) => typeof s === 'string' ? s : s.entryId)));
 
       if (poolIds.length > 0) {
         const [{ data: senseRows }, { data: kanjiRows }, { data: kanaRows }] = await Promise.all([
@@ -1216,7 +1224,7 @@ Deno.serve(async (req) => {
           // Substring match, same heuristic the cluster RPC uses (%kw%). 見張り
           // glosses "watch / lookout" and only reaches «surveillance» through its
           // synonyms — the synonym net widens the bridge, this match crosses it.
-          const inWindowOrder = inWindowAll.map((s) => s.entryId);
+          const inWindowOrder = Array.from(new Set([...placedIds, ...inWindowAll.map((s) => s.entryId)]));
           for (const c of concepts) {
             const keys = [c.concept, ...c.synonyms];
             const hits = inWindowOrder.filter((id) => {
@@ -1363,7 +1371,24 @@ Deno.serve(async (req) => {
     // Over-pick so katakana loanwords can be dropped after surface resolution
     // without costing floor slots — reading a loanword is free (it's English in
     // katakana), so it shouldn't consume one of the few review slots.
-    {
+    // Placement (docs/word-routing.md): on the lexicon path the review words are the
+    // router's placements — the words whose review this article can do instead of
+    // the deck — topic-matched ones first. Until Dec 16 this list held only the
+    // stuck floor (≤ 2) while the prompt asked for about `targetReview`. Leeches are
+    // offered glossed, as context words. The cluster fallback keeps the old floor.
+    let placed: PlacedWord[] = [];
+    let contextWords: string[] = [];
+    if (lexicon) {
+      const targetSet = new Set(targetWords);
+      placed = (await placementsPromise).filter((p) => !targetSet.has(p.word));
+      const glossed = placed.filter((p) => p.gloss).slice(0, 2);
+      contextWords = glossed.map((p) => p.word);
+      const bare = placed.filter((p) => !p.gloss);
+      const order = [...bare.filter((p) => matchedIds.has(p.entryId)), ...bare.filter((p) => !matchedIds.has(p.entryId))];
+      reviewPalette = order.map((p) => p.word).slice(0, Math.max(5, targetReview + 2));
+      placed = [...glossed, ...order.filter((p) => reviewPalette.includes(p.word))];
+      console.log(`[process-article] Placements: ${reviewPalette.length} review [${reviewPalette.join(', ')}], ${contextWords.length} context [${contextWords.join(', ')}]`);
+    } else {
       const aligned = inWindowStuck.filter((s) => matchedIds.has(s.entryId));
       const rest = inWindowStuck.filter((s) => !matchedIds.has(s.entryId));
       const stuckReview = [...aligned, ...rest]
@@ -1403,8 +1428,8 @@ Deno.serve(async (req) => {
       newPalette,
       vocabTargets,
       clusters,
-      // Review words ride the lexicon block: the (katakana-filtered) pre-due floor.
-      lexicon: lexicon ? { words: lexicon.words, reviewWords: reviewPalette, targetWords } : undefined,
+      // Review words ride the lexicon block: the router's placements.
+      lexicon: lexicon ? { words: lexicon.words, reviewWords: reviewPalette, targetWords, contextWords } : undefined,
       // Long-form (§3–4): fidelity-leaning adapt-don't-summarize variant, with
       // continuity injected for parts after the first.
       longform: isLongform
@@ -1521,6 +1546,12 @@ Deno.serve(async (req) => {
             lexiconWords: lexicon?.words.length ?? 0,
             targetWords: lexicon ? targetWords : [],
           },
+          // Which placed words were offered and which the rewrite used, so what
+          // reading a placed word does can be measured (docs/word-routing.md).
+          ...(placed.length ? { placements: {
+            offered: placed.map((p) => ({ id: p.entryId, w: p.word, stage: p.stage })),
+            used: placedUsed(placed, JSON.stringify(content)),
+          } } : {}),
         },
       }, { onConflict: 'user_id,id' });
 
