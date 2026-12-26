@@ -102,8 +102,12 @@ Do NOT invent current events, dates, statistics, names of real people, or quotes
 export function buildPodcastPrompt(input: PodcastPromptInput): string {
   const listen = levelLabel(Math.min(5, input.jlptLevel + 1));
   const read = levelLabel(input.jlptLevel);
-  const minTurns = Math.max(10, Math.round(input.targetChars / 100));
-  const maxTurns = Math.max(minTurns + 6, Math.round(input.targetChars / 45));
+  // Listening-easy turns run ~40 characters, so the turn count has to carry the
+  // length: a lower cap (it was targetChars / 45) made good short-turn scripts
+  // come out at 70-80% of the target.
+  const minTurns = Math.max(10, Math.round(input.targetChars / 40));
+  const maxTurns = Math.max(minTurns + 6, Math.round(input.targetChars / 33));
+  const perStory = input.kind === 'digest' && input.items.length > 1 ? Math.round(minTurns / input.items.length) : 0;
   return `You are writing the script for a Japanese-language podcast episode for a learner.
 The learner reads at JLPT ${read}. Listening is harder than reading, so write the dialogue at ${listen} or easier.
 
@@ -119,7 +123,7 @@ Listening rules:
 - Open with a short greeting where the speakers name themselves and the topic; close with a one-line recap and sign-off.
 - A dialect speaker keeps the dialect mild and consistent so a learner can follow (関西弁: 〜やん、〜へん、ほんま、〜やで / 博多弁: 〜ばい、〜けん、〜と？).
 - Keep each speaker in character (personality above) for the whole episode.
-- LENGTH MATTERS: write at least ${input.targetChars} Japanese characters of dialogue in total (aim for ${Math.round(input.targetChars * 1.1)}), ${minTurns}–${maxTurns} turns, speakers alternate. This is a ${Math.round(input.targetChars / CHARS_PER_MINUTE)}-minute episode — keep the conversation going with examples, questions and follow-ups rather than wrapping up early.
+- LENGTH MATTERS: this is a ${Math.round(input.targetChars / CHARS_PER_MINUTE)}-minute episode, so it needs at least ${input.targetChars} Japanese characters of dialogue in total (aim for ${Math.round(input.targetChars * 1.1)}). Write ${minTurns}–${maxTurns} turns, speakers alternating, most turns two or three short sentences (about 40 characters)${perStory ? `; that is at least ${perStory} turns per story` : ''}. Don't wrap up before turn ${minTurns - 4}. Fill the time with follow-up questions, everyday examples, reactions and simple explanations of the key words, never by repeating what the other speaker just said and never with invented facts.
 
 ${targetBlock(input)}Also pick 3–5 key words from the episode for a "words in this episode" list (dictionary form, with kana reading and a short English meaning).
 

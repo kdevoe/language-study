@@ -10,7 +10,7 @@
 import Anthropic from 'npm:@anthropic-ai/sdk@0.132.1';
 import { CLAUDE_SONNET, GEMINI_FLASH } from './models.ts';
 
-/** Claude model for Gemini jobs (article rewrite, podcast script) when Gemini is out. */
+/** Claude model for Gemini jobs (article rewrite, long-read continuity) when Gemini is out. */
 export const GEMINI_FALLBACK_MODEL = CLAUDE_SONNET;
 /** Gemini model for Claude jobs (structured calls, quick lookups) when Claude is out. */
 export const CLAUDE_FALLBACK_MODEL = GEMINI_FLASH;
@@ -112,6 +112,32 @@ export async function geminiJsonOrClaude(
   return { ...r, text: jsonPart(r.text), fellBack: true };
 }
 
+/**
+ * The mirror: a Claude JSON job with Gemini behind it (podcast scripts). Same
+ * contract: a transient Claude error is rethrown for the job's own retry loop,
+ * which calls `markOut('claude', err)` on its last attempt to get one more try
+ * on Gemini. A declined prompt goes straight to Gemini: retrying won't change it.
+ */
+export async function claudeJsonOrGemini(
+  prompt: string, opts: { model: string; maxTokens: number },
+): Promise<{ text: string; usage: FallbackUsage; fellBack: boolean }> {
+  if (!isOut('claude')) {
+    try {
+      const r = await claudeText(`${prompt}\n\nReply with only the JSON, no prose and no code fences.`, opts);
+      return { ...r, text: jsonPart(r.text), fellBack: false };
+    } catch (err) {
+      if (err instanceof DeclinedError) console.warn(`[llm] ${opts.model} declined, using gemini`);
+      else if (providerOut(err)) markOut('claude', err);
+      else throw err;
+    }
+  }
+  const r = await geminiText(prompt, { json: true });
+  return { ...r, text: jsonPart(r.text), fellBack: true };
+}
+
+/** Claude refused the prompt (stop_reason refusal). */
+export class DeclinedError extends Error {}
+
 /** The JSON in a reply: fences stripped, and any prose around the outermost [..] or {..} dropped. */
 export function jsonPart(s: string): string {
   const t = unfence(s);
@@ -124,7 +150,7 @@ export function jsonPart(s: string): string {
 
 let anthropicClient: Anthropic | null = null;
 
-/** One Claude completion returning text. For Gemini-primary jobs. Called the way
+/** One Claude completion returning text. Called the way
  *  the rewrite eval calls Claude (scripts/eval-article-rewrite.mjs): the model's
  *  default thinking, streamed so a long answer can't trip the HTTP timeout. */
 export async function claudeText(prompt: string, opts: { maxTokens: number; model?: string; system?: string; signal?: AbortSignal }): Promise<{ text: string; usage: FallbackUsage }> {
@@ -136,10 +162,10 @@ export async function claudeText(prompt: string, opts: { maxTokens: number; mode
     ...(opts.system ? { system: opts.system } : {}),
     messages: [{ role: 'user', content: prompt }],
   }, opts.signal ? { signal: opts.signal } : undefined).finalMessage();
-  if (msg.stop_reason === 'refusal') throw new Error('claude fallback: declined');
-  if (msg.stop_reason === 'max_tokens') throw new SyntaxError(`claude fallback cut off at max_tokens (${opts.maxTokens})`);
+  if (msg.stop_reason === 'refusal') throw new DeclinedError('claude: declined');
+  if (msg.stop_reason === 'max_tokens') throw new SyntaxError(`claude: cut off at max_tokens (${opts.maxTokens})`);
   const text = (msg.content ?? []).filter((b) => b.type === 'text').map((b) => (b as { text: string }).text).join('').trim();
-  if (!text) throw new Error('claude fallback: empty reply');
+  if (!text) throw new Error('claude: empty reply');
   return { text, usage: { model, inputTokens: msg.usage?.input_tokens ?? null, outputTokens: msg.usage?.output_tokens ?? null } };
 }
 

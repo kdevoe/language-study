@@ -1,9 +1,9 @@
 /**
  * Podcast script check (docs/podcast-design.md §4) — builds the production
  * prompt (supabase/functions/_shared/podcastPrompt.ts, bundled on the fly like
- * eval-article-rewrite.mjs does for rewritePrompt.ts) and asks Gemini for
- * scripts, reporting length vs target, turn count and validation. Gemini only —
- * no TTS spend. Source articles: the latest eval report's gemini-3.8-flash
+ * eval-article-rewrite.mjs does for rewritePrompt.ts) and asks the production
+ * script model (Claude Opus) for scripts, reporting length vs target, turn count
+ * and validation. No TTS spend. Source articles: the latest eval report's gemini-3.8-flash
  * rewrites (what production writes for the fixtures).
  *
  * Usage:
@@ -11,11 +11,14 @@
  *   node scripts/eval-podcast-script.mjs --kind article --fixture EVAL-004 --minutes 10
  *   node scripts/eval-podcast-script.mjs --kind topic --topic 日本の電車
  *   node scripts/eval-podcast-script.mjs --runs 3                # repeat to see variance
+ *   node scripts/eval-podcast-script.mjs --model gemini-3.8-flash   # the fallback, or any claude-* id
  *   node scripts/eval-podcast-script.mjs --print                 # also print the script
  *
- * Keys: GEMINI_API_KEY or VITE_GEMINI_API_KEY (.env loaded automatically).
+ * Keys: ANTHROPIC_API_KEY, or GEMINI_API_KEY / VITE_GEMINI_API_KEY for a gemini
+ * model (.env loaded automatically).
  */
 
+import Anthropic from '@anthropic-ai/sdk';
 import esbuild from 'esbuild';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import { readFileSync, readdirSync, mkdirSync, rmSync } from 'node:fs';
@@ -28,12 +31,13 @@ try {
   // no .env — rely on the shell environment
 }
 
-const MODEL = 'gemini-3.8-flash'; // production pin (models.ts GEMINI_FLASH)
+const ARTICLE_MODEL = 'gemini-3.8-flash'; // whose rewrites are the sources (models.ts GEMINI_FLASH)
 const args = process.argv.slice(2);
 const flag = (name, dflt) => {
   const i = args.indexOf(`--${name}`);
   return i === -1 ? dflt : args[i + 1];
 };
+const MODEL = flag('model', 'claude-opus-5-6'); // production pin (models.ts PODCAST_SCRIPT_MODEL)
 const kind = flag('kind', 'digest');
 const minutes = Number(flag('minutes', '5'));
 const runs = Number(flag('runs', '1'));
@@ -51,10 +55,10 @@ async function loadModule(entry, name) {
 function flashOutputs() {
   const dir = 'scripts/eval-reports';
   for (const f of readdirSync(dir).filter((x) => x.endsWith('.json')).sort().reverse()) {
-    const rows = JSON.parse(readFileSync(path.join(dir, f), 'utf8')).rows.filter((x) => x.model === MODEL && !x.error && x.rawText);
+    const rows = JSON.parse(readFileSync(path.join(dir, f), 'utf8')).rows.filter((x) => x.model === ARTICLE_MODEL && !x.error && x.rawText);
     if (rows.length) return new Map(rows.map((x) => [x.fixtureId, x]));
   }
-  throw new Error(`no ${MODEL} rows in ${dir} — run the eval harness first`);
+  throw new Error(`no ${ARTICLE_MODEL} rows in ${dir} — run the eval harness first`);
 }
 
 function fixtureItem(rows, id) {
@@ -80,12 +84,22 @@ const loaded = kind === 'topic' ? [] : fixtureIds.map((id) => fixtureItem(rows, 
 const jlptLevel = Number(flag('level', loaded[0]?.level ?? 4));
 const targetChars = minutes * CHARS_PER_MINUTE;
 
-const key = process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY;
-if (!key) throw new Error('GEMINI_API_KEY (or VITE_GEMINI_API_KEY) is required');
-const model = new GoogleGenerativeAI(key).getGenerativeModel({
-  model: MODEL,
-  generationConfig: { responseMimeType: 'application/json', maxOutputTokens: 32768 },
-});
+async function generate(promptText) {
+  if (MODEL.startsWith('claude')) {
+    const msg = await new Anthropic().messages.stream({
+      model: MODEL, max_tokens: 32000,
+      messages: [{ role: 'user', content: `${promptText}\n\nReply with only the JSON, no prose and no code fences.` }],
+    }).finalMessage();
+    return msg.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
+  }
+  const key = process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY;
+  if (!key) throw new Error('GEMINI_API_KEY (or VITE_GEMINI_API_KEY) is required');
+  const res = await new GoogleGenerativeAI(key).getGenerativeModel({
+    model: MODEL,
+    generationConfig: { responseMimeType: 'application/json', maxOutputTokens: 32768 },
+  }).generateContent(promptText);
+  return res.response.text();
+}
 
 const history = [];
 for (let r = 0; r < runs; r++) {
@@ -102,8 +116,7 @@ for (let r = 0; r < runs; r++) {
     dateLabel: '10月9日',
   };
   const t0 = Date.now();
-  const res = await model.generateContent(buildPodcastPrompt(input));
-  const text = res.response.text().replace(/^```(?:json)?\s*/m, '').replace(/```\s*$/m, '');
+  const text = (await generate(buildPodcastPrompt(input))).replace(/^```(?:json)?\s*/m, '').replace(/```\s*$/m, '');
   let verdict;
   let script;
   try {

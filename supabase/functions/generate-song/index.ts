@@ -107,6 +107,7 @@ async function writePlan(prompt: string): Promise<{ raw: unknown; usage: Record<
   });
   const body = await res.json().catch(() => null);
   if (!res.ok) throw Object.assign(new Error(`claude ${res.status}: ${body?.error?.message ?? 'request failed'}`), { status: res.status });
+  if (body?.stop_reason === 'schema_enforcement_failed') throw new PlanValidationError('claude reply did not match the schema');
   const tool = (body?.content ?? []).find((c: { type: string }) => c.type === 'tool_use');
   if (!tool) throw new PlanValidationError('claude returned no plan');
   return { raw: tool.input, usage: { inputTokens: body.usage?.input_tokens ?? null, outputTokens: body.usage?.output_tokens ?? null } };

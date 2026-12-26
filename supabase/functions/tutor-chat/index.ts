@@ -53,6 +53,14 @@ const LEAKED_CALL_RE = /<\/?(?:antml:)?(?:invoke|function_calls|parameter)\b[\s\
 // A reply of only a dash or dots is a turn with nothing to say: after a tool
 // round she sometimes writes "-" (2026-10-25), which showed as a stray line.
 const BLANK_RE = /^[\s\-–—―・.。…]*$/;
+// Sonnet 5.6 ties each thinking block to everything before it and, by default,
+// rejects the whole request (400) when that has changed. Ours changes for good
+// reasons: a photo is sent for one turn only, memory and preferences sit in the
+// system prompt, turns past MAX_HISTORY_MESSAGES drop off, a leaked tool call is
+// cut. drop_block has the API leave out just the thinking that no longer
+// matches; the messages themselves all stay. Drops are logged in runTurn.
+const THINKING = { type: 'adaptive', block_binding: { prefix_mismatch_behavior: 'drop_block' } };
+const THINKING_BETA = 'thinking-binding-controls-2026-08-01';
 const MAX_HISTORY_MESSAGES = 80;   // older turns drop off (the dream already has them)
 const MAX_USER_CHARS = 2000;
 const RESEARCH_PER_DAY = Number(Deno.env.get('TUTOR_RESEARCH_PER_DAY') ?? '') || 50;   // rolling 24 hours
@@ -628,16 +636,21 @@ async function runTurn(opts: {
     const req = {
       model: TUTOR_MODEL,
       max_tokens: 2048,
+      thinking: THINKING,
       system,
       tools: TOOLS,
       messages: [...messages.slice(0, -1), { role: last.role, content: [...last.content.slice(0, -1), marked] }],
     };
     // A stalled call must end the turn, not hold the stream open until the
     // runtime kills it (4 minutes of typing dots, 2026-10-18).
-    const stream = anthropic.messages.stream(req as any, { signal: AbortSignal.timeout(API_TIMEOUT_MS) });
+    const stream = anthropic.messages.stream(req as any, {
+      signal: AbortSignal.timeout(API_TIMEOUT_MS), headers: { 'anthropic-beta': THINKING_BETA },
+    });
     stream.on('text', (t: string) => send({ type: 'text', text: t }));
     const msg: any = await stream.finalMessage();
     addUsage(usage, msg.usage);
+    const dropped = (msg.input_transformations ?? []).length;
+    if (dropped) console.log(`[tutor-chat] ${dropped} earlier thinking block(s) dropped: the conversation before them changed`);
 
     // The model once wrote a tool call out as text (`<invoke name="get_text">…`)
     // and stopped with stop_reason tool_use but no tool_use block. Strip the

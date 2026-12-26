@@ -105,7 +105,7 @@ A new `podcast` variant in `rewritePrompt.ts`, alongside `longform`. The news pr
 ```
 client: POST generate-podcast {source: {articleId | workId | text | url | topic}}
   1. claim: insert podcast_episodes row status='scripting'          (409 if a fresh claim exists; 429 at cap)
-  2. script: Gemini podcast variant → turns[]                       → status='voicing'
+  2. script: Claude Opus (Gemini behind it) → turns[]                       → status='voicing'
   3. voice:  ElevenLabs text-to-dialogue/with-timestamps            (one request for ≤2k chars)
   4. store:  MP3 → Storage `podcasts/{user_id}/{episode_id}.mp3`; alignment jsonb → row
   5. status='ready'   (any error → 'failed' + retry affordance)
@@ -323,6 +323,12 @@ There are no fixed pairs. The cast is a **pool of personas**, and every episode 
 - First production episode: today's digest for the owner account. Script 18s, voice 24s; all 29 turns aligned 1:1 with the text.
   - It ran 2:39 against a 5-minute target. v4 speaks about 385 chars/min, so `CHARS_PER_MINUTE` went from 280 to **370**, and the prompt now asks for *at least* the target.
   - Re-checked Gemini-only with `scripts/eval-podcast-script.mjs`: 2,059–2,127 chars against a 1,850 target, about 5.6 min.
+
+**Script model: Claude Opus 5.6 (2026-12-25).** Gemini 3.8 Flash was carried over from the article rewriter, never compared. Blind comparison on four sources (two digests, an article, a topic), two runs each, scored by Claude and, both ways round, by Gemini 3.1 Pro:
+- Round 1, old prompt: Sonnet 5.6 beat Gemini Flash 8 of 8 (Gemini Pro agreed 16 of 16). More natural, fewer unknown words (20 against 36 a script), but only 81% of the target length.
+- The length came from the prompt: it capped 5 minutes at 41 turns while asking for short ones. Turns are now sized at about 40 characters (46–56 for 5 minutes).
+- Round 2, new prompt: Opus beat Sonnet 6 of 8 (Gemini Pro 14 of 16). Opus 101% of the target length, 91% known content words; Sonnet 83% and 88%. About 7.7¢ a script against 3.5¢.
+- Gemini Flash stays as the fallback (about 116% of target on the new prompt).
 
 **Frontend:**
 - LISTEN replaces SETTINGS in the bottom nav. `Listen.tsx` has the list, filters and create sheet. Today's digest is requested automatically on the first visit each day.
