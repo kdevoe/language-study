@@ -1,5 +1,5 @@
 // generate-podcast (#12, docs/podcast-design.md §5) — creates a two-host Japanese
-// podcast episode: Gemini writes the script, ElevenLabs voices it with
+// podcast episode: Claude Opus writes the script (Gemini behind it), ElevenLabs voices it with
 // per-character timestamps, the MP3 lands in the private `podcasts` bucket.
 //
 // Lifecycle (podcast_episodes.status): scripting → voicing → ready | failed.
@@ -21,10 +21,9 @@
 //   { action: 'voice', episodeId }  (service only)  → 202
 
 import { createClient, type SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2';
-import { GoogleGenAI } from 'https://esm.sh/@google/genai';
-import { GEMINI_FLASH, ELEVEN_DIALOGUE_MODEL, RESEARCH_MODEL } from '../_shared/models.ts';
+import { ELEVEN_DIALOGUE_MODEL, PODCAST_SCRIPT_MODEL, RESEARCH_MODEL } from '../_shared/models.ts';
 import { emptyUsage } from '../_shared/claude.ts';
-import { geminiJsonOrClaude, isOut, markOut, providerDown } from '../_shared/llm.ts';
+import { claudeJsonOrGemini, isOut, markOut, providerDown } from '../_shared/llm.ts';
 import { lookup } from '../_shared/lookup.ts';
 import { pickTargetWords } from '../_shared/readerVocab.ts';
 import { CAST, STANDARD, pickPairing, personaById, type PairHistory, type Persona } from '../_shared/podcastCast.ts';
@@ -93,28 +92,19 @@ interface EpisodeRow {
 function isTransientLlmError(err: unknown): boolean {
   if (err instanceof SyntaxError || err instanceof ScriptValidationError) return true;
   const status = (err as { status?: number })?.status ?? (err as { code?: number })?.code;
-  if (status === 429 || status === 500 || status === 503) return true;
+  if (status === 429 || (status ?? 0) >= 500) return true;
   const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
   return /\b(429|500|503)\b|overload|unavailable|rate.?limit|resource.?exhausted|deadline|timeout/.test(msg);
 }
 
-async function generateScript(ai: GoogleGenAI, input: PodcastPromptInput) {
+async function generateScript(input: PodcastPromptInput) {
   const prompt = buildPodcastPrompt(input);
   let lastErr: unknown;
   for (let attempt = 0; attempt < SCRIPT_MAX_ATTEMPTS; attempt++) {
     try {
-      // Gemini, or Claude when Gemini is out (_shared/llm.ts; credits ran out 2026-10-24).
-      const result = await geminiJsonOrClaude(async () => {
-        const r = await ai.models.generateContent({
-          model: GEMINI_FLASH,
-          contents: prompt,
-          config: { responseMimeType: 'application/json' },
-        });
-        const meta = r.usageMetadata;
-        return { text: r.text ?? '', usage: { model: GEMINI_FLASH, inputTokens: meta?.promptTokenCount ?? null, outputTokens: meta?.candidatesTokenCount ?? null } };
-      }, prompt, 32000);
-      const raw = result.text.replace(/^```(json)?[\s\n]*/i, '').replace(/[\s\n]*```$/i, '').trim();
-      const script = normalizeScript(JSON.parse(raw), input);
+      // Claude Opus, or Gemini when Claude is out (_shared/llm.ts).
+      const result = await claudeJsonOrGemini(prompt, { model: PODCAST_SCRIPT_MODEL, maxTokens: 32000 });
+      const script = normalizeScript(JSON.parse(result.text), input);
       return {
         script,
         usage: {
@@ -128,9 +118,9 @@ async function generateScript(ai: GoogleGenAI, input: PodcastPromptInput) {
       lastErr = err;
       const transient = isTransientLlmError(err);
       console.warn(`[generate-podcast] script attempt ${attempt + 1}/${SCRIPT_MAX_ATTEMPTS} failed (transient=${transient}):`, err instanceof Error ? err.message : err);
-      // Gemini still overloaded on the last attempt: one more, on Claude.
-      if (attempt === SCRIPT_MAX_ATTEMPTS - 1 && !isOut('gemini') && providerDown(err)) {
-        markOut('gemini', err);
+      // Claude still overloaded on the last attempt: one more, on Gemini.
+      if (attempt === SCRIPT_MAX_ATTEMPTS - 1 && !isOut('claude') && providerDown(err)) {
+        markOut('claude', err);
         attempt--;
         continue;
       }
@@ -235,9 +225,8 @@ async function runScriptStage(supabase: SupabaseClient, episodeId: string) {
     const looked = ep.source_kind === 'topic' ? await researchTopic(ep.source_ref ?? '', ep.source_payload?.instructions) : null;
     // This week's new cards, to hear in context (intake v2, target words).
     const targetWords = (await pickTargetWords(supabase, ep.user_id).catch(() => [])).map((t) => t.word);
-    const ai = new GoogleGenAI({ apiKey: Deno.env.get('GEMINI_API_KEY')!, httpOptions: { apiVersion: 'v1beta' } });
     const t0 = Date.now();
-    const { script, usage } = await generateScript(ai, {
+    const { script, usage } = await generateScript({
       kind: ep.source_kind,
       jlptLevel: prefs?.jlpt_level ?? 5,
       host,

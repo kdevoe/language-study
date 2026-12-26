@@ -2,7 +2,7 @@
 // (fetch-raw-news), the tutor (tutor-chat), and the quick lookups in
 // dictionary-lookup and process-article.
 import Anthropic from 'npm:@anthropic-ai/sdk@0.132.1';
-import { CLAUDE_HAIKU, CLAUDE_PRICES, CLAUDE_SONNET, WEB_SEARCH_USD } from './models.ts';
+import { CLAUDE_HAIKU, CLAUDE_OPUS, CLAUDE_PRICES, CLAUDE_SONNET, WEB_SEARCH_USD } from './models.ts';
 import { geminiText, isOut, jsonPart, markOut, providerDown } from './llm.ts';
 
 export const anthropic = new Anthropic();
@@ -25,7 +25,7 @@ export function emptyUsage(model: string): Usage {
 /** Fold one response's usage into a running total (cost in USD). */
 // deno-lint-ignore no-explicit-any
 export function addUsage(total: Usage, u: any): Usage {
-  const p = CLAUDE_PRICES[total.model] ?? { in: 0, out: 0 };
+  const p = CLAUDE_PRICES[total.model] ?? { in: 0, out: 0, cacheRead: 0 };
   const input = u?.input_tokens ?? 0;
   const output = u?.output_tokens ?? 0;
   const read = u?.cache_read_input_tokens ?? 0;
@@ -37,7 +37,7 @@ export function addUsage(total: Usage, u: any): Usage {
   const searches = u?.server_tool_use?.web_search_requests ?? 0;
   total.webFetches += u?.server_tool_use?.web_fetch_requests ?? 0;
   total.webSearches += searches;
-  total.costUsd += (input * p.in + output * p.out + read * p.in * 0.1 + write * p.in * 1.25) / 1e6 + searches * WEB_SEARCH_USD;
+  total.costUsd += (input * p.in + output * p.out + read * p.cacheRead + write * p.in * 1.25) / 1e6 + searches * WEB_SEARCH_USD;
   return total;
 }
 
@@ -55,9 +55,18 @@ export function parseJsonObject<T>(text: string): T {
 }
 
 // Models that reject a forced tool_choice ("type tool and any are not supported
-// for this model": Sonnet 5.5, 2026-10-18). They get tool_choice auto plus an
+// for this model": Sonnet and Opus since 5.5, 2026-10-18). They get tool_choice auto plus an
 // instruction to answer only through the tool, and the reply is validated.
-const NO_FORCED_TOOL = new Set<string>([CLAUDE_SONNET]);
+const NO_FORCED_TOOL = new Set<string>([CLAUDE_SONNET, CLAUDE_OPUS]);
+
+// Sonnet 5.6 thinks at medium effort by default, where 5.5 used high. The
+// background jobs that call it (dream, recap, grammar cards, long reads) stay at
+// high: nobody waits on them, and their output is what the learner reads next.
+const TOOL_EFFORT: Record<string, string> = { [CLAUDE_SONNET]: 'high' };
+// Thinking counts against max_tokens, and write_openers (800) came back with no
+// tool call. Callers give the size of the answer; this is added for the thinking.
+// (12000 + 8000 stays under the SDK's ~21000 limit for a non-streaming call.)
+const THINKING_ROOM = 8000;
 
 // model:tool pairs whose strict tool mode failed here (a schema it can't take,
 // or no support): they fall back to plain tool use plus our own checks.
@@ -166,7 +175,8 @@ async function callToolClaude<T>(opts: ToolCall): Promise<T> {
     const system = forced ? opts.system : `${opts.system ? `${opts.system}\n\n` : ''}Answer only by calling the ${opts.name} tool, once, with every required field.`;
     const req = {
       model: opts.model,
-      max_tokens: opts.maxTokens,
+      max_tokens: opts.maxTokens + (TOOL_EFFORT[opts.model] ? THINKING_ROOM : 0),
+      ...(TOOL_EFFORT[opts.model] ? { output_config: { effort: TOOL_EFFORT[opts.model] } } : {}),
       ...(system ? { system } : {}),
       tools: [{
         name: opts.name, description: opts.description,
@@ -180,6 +190,8 @@ async function callToolClaude<T>(opts: ToolCall): Promise<T> {
       // deno-lint-ignore no-explicit-any
       const msg = await anthropic.messages.create(req as any);
       addUsage(opts.usage, msg.usage);
+      // 5.6: the reply doesn't match the strict schema; discard it and regenerate.
+      if ((msg.stop_reason as string) === 'schema_enforcement_failed') throw new BadToolOutput(`${opts.name}: reply didn't match the schema`);
       const tool = msg.content.find((b) => b.type === 'tool_use');
       if (!tool || tool.type !== 'tool_use') throw new BadToolOutput(`${opts.name}: no tool call (stop_reason ${msg.stop_reason})`);
       if (msg.stop_reason === 'max_tokens') throw new BadToolOutput(`${opts.name}: cut off at max_tokens (${opts.maxTokens})`);

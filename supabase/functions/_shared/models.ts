@@ -19,8 +19,15 @@ export const GEMINI_FLASH = 'gemini-3.8-flash';
  *  carry no date suffix. */
 export const CLAUDE_HAIKU = 'claude-haiku-5-5';
 
-/** Claude — the weekly deep dream (learner-dream mode 'weekly'). */
-export const CLAUDE_SONNET = 'claude-sonnet-5-5';
+/** Claude — the weekly deep dream (learner-dream mode 'weekly'), recaps and grammar cards. */
+export const CLAUDE_SONNET = 'claude-sonnet-5-6';
+
+/** Claude — song writing (generate-song): style description, lyrics, cover prompt. */
+export const CLAUDE_OPUS = 'claude-opus-5-6';
+
+/** Claude — podcast scripts (generate-podcast), Gemini Flash behind it. Won a blind
+ *  comparison with Sonnet 5.6 and Gemini 3.8 Flash on 2026-12-25 (docs/podcast-design.md). */
+export const PODCAST_SCRIPT_MODEL = CLAUDE_OPUS;
 
 /** Claude — ハルカ's chat turns (tutor-chat). One line to switch to Haiku after
  *  measuring on real transcripts (docs/tutor-agent-design.md §8). */
@@ -38,10 +45,12 @@ export const NEWS_EDITOR = CLAUDE_HAIKU;
 export const DREAM_MODEL = CLAUDE_SONNET;
 
 /** $ per million tokens (prompts ≤100k), for the usage telemetry stored on rows.
- *  Cache reads bill at 0.1× input, cache writes at 1.25×. Oct 2026 pricing. */
-export const CLAUDE_PRICES: Record<string, { in: number; out: number }> = {
-  [CLAUDE_HAIKU]: { in: 0.10, out: 0.50 },
-  [CLAUDE_SONNET]: { in: 2, out: 10 },
+ *  Cache writes bill at 1.25× input; cache reads at 0.1× on Haiku, 0.05× on
+ *  Sonnet and Opus 5.6. Dec 2026 pricing. */
+export const CLAUDE_PRICES: Record<string, { in: number; out: number; cacheRead: number }> = {
+  [CLAUDE_HAIKU]: { in: 0.10, out: 0.50, cacheRead: 0.01 },
+  [CLAUDE_SONNET]: { in: 2, out: 10, cacheRead: 0.10 },
+  [CLAUDE_OPUS]: { in: 4, out: 20, cacheRead: 0.20 },
 };
 
 /** Claude web search: $10 per 1,000 searches, on top of tokens. */
@@ -51,9 +60,6 @@ export const WEB_SEARCH_USD = 0.01;
  *  v3: ~35% faster generation and a 7–20 dB lower noise floor on every voice
  *  (docs/podcast-design.md "Spike results"). */
 export const ELEVEN_DIALOGUE_MODEL = 'eleven_v4';
-
-/** Claude — song writing (generate-song): style description, lyrics, cover prompt. */
-export const CLAUDE_OPUS = 'claude-opus-5-5';
 
 /** ElevenLabs — song generation (generate-song). v2.5 takes chunked composition
  *  plans with lyrics and returns per-phrase timestamps. */

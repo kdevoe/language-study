@@ -677,7 +677,8 @@
         output scrub (URLs / emails); scripts/eval-prompt-injection.mjs (5 cases, rewrite)
   - [ ] Deploy process-article, dictionary-lookup, fetch-raw-news, learner-dream, tutor-chat, generate-podcast,
         generate-song; run `node scripts/eval-prompt-injection.mjs` with GEMINI_API_KEY
-  - [ ] Extend the injection eval to the tutor (planted instructions in get_text) and podcast scripts
+  - [x] Extend the injection eval to podcast scripts
+  - [ ] Extend the injection eval to the tutor (planted instructions in get_text)
   - [x] ハルカ web research (quarantined): `research` tool → Haiku + web_search (allowed news / encyclopedia /
         travel domains, ≤3 searches) with no other tools, reporting ≤5 short facts → `_shared/researchFilter.ts`
         deterministic checks (shape, links / contacts, text aimed at the agent or reader, source must be a page the
@@ -726,3 +727,8 @@
   - [x] Lexicon stored per user (`reader_lexicon`), rebuilt by daily-prep. ensure-buffer slots run side by side.
   - [ ] Apply `database/47` (reader_lexicon, 10-minute reclaim of rows pending 15+ min), deploy process-article, ensure-buffer, daily-prep, generate-song, then merge
   - [ ] After a week: read `metadata.timings` and `failed_stage` to tune the budget
+- [/] Claude 5.6 and podcast scripts on Opus (`feat/claude-5-6-podcast-opus`, 2026-12-25)
+  - [x] Sonnet 5.5 → 5.6 and Opus 5.5 → 5.6 (`_shared/models.ts`). Background tool calls stay at high effort (5.6 defaults to medium); ハルカ's chat takes the default.
+  - [x] ハルカ's chat drops only the thinking that no longer matches when a photo, preference or memory changes mid-thread (`prefix_mismatch_behavior: 'drop_block'`). Without it 5.6 refuses every later turn.
+  - [x] Podcast scripts: Gemini Flash → Claude Opus, Gemini behind it; turn count sized to short turns (docs/podcast-design.md §10)
+  - [ ] Deploy tutor-chat, learner-dream, write-longread, generate-song, generate-podcast, process-article, fetch-raw-news, dictionary-lookup

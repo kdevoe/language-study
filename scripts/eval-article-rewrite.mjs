@@ -64,8 +64,8 @@ const MODEL_ALIASES = {
   'flash-3': 'gemini-3-flash-preview',
   // Claude (Anthropic API) — current generation, Oct 2026.
   haiku: 'claude-haiku-5-5',
-  sonnet: 'claude-sonnet-5-5',
-  opus: 'claude-opus-5-5',
+  sonnet: 'claude-sonnet-5-6',
+  opus: 'claude-opus-5-6',
 };
 // USD per 1,000,000 tokens (in / out). Values marked "est." lack a confirmed
 // public price row — verify before quoting. Unknown models report cost as n/a.
@@ -77,6 +77,8 @@ const PRICES = {
   'gemini-3.1-flash-lite': { in: 0.3, out: 2.5 }, // est.
   'gemini-3-flash-preview': { in: 1, out: 6 }, // est.
   'claude-haiku-5-5': { in: 0.1, out: 0.5 }, // ≤100K-token prompts ($0.50/$2.50 beyond)
+  'claude-sonnet-5-6': { in: 2, out: 10 },
+  'claude-opus-5-6': { in: 4, out: 20 },
   'claude-sonnet-5-5': { in: 2, out: 10 },
   'claude-opus-5-5': { in: 4, out: 20 },
 };
