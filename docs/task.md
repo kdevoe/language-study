@@ -732,3 +732,10 @@
   - [x] ハルカ's chat drops only the thinking that no longer matches when a photo, preference or memory changes mid-thread (`prefix_mismatch_behavior: 'drop_block'`). Without it 5.6 refuses every later turn.
   - [x] Podcast scripts: Gemini Flash → Claude Opus, Gemini behind it; turn count sized to short turns (docs/podcast-design.md §10)
   - [ ] Deploy tutor-chat, learner-dream, write-longread, generate-song, generate-podcast, process-article, fetch-raw-news, dictionary-lookup
+- [x] Sync: repeated dictionary lookups (2026-12-30)
+  - Article taps failed for a few minutes while the database was too slow to answer. Every sync's repair pass looked up all queued words (ungraded on purpose, ~1,200) and never finished with them; about 78,000 dictionary batches since March.
+  - [x] Repair pass: only words missing a level, reading or link, or active and ungraded; one that can't be repaired is asked about again after a day or a restart
+  - [x] Daily JLPT label refresh: level fields only, after a good sync instead of inside it; a failed lookup no longer saves a guessed level
+  - [x] `app_failures`: `article_open` (which stage failed), `labels_failed`, `update_ready` (one per page load); sync rows carry word-step `phases` and `interrupted`
+  - [ ] Compare sync times after a few days: `select at, device, detail->>'ms', detail->'wordPull'->'phases' from app_failures where kind = 'sync' order by at desc`
+  - [ ] Apply `database/49_review_comebacks.sql` (optional; until then its writes are logged as `outbox_drop`)

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { registerSW } from 'virtual:pwa-register';
 import { writesOnlyInMemory } from '../services/outbox';
 import { savesDone } from '../services/persistStorage';
+import { reportFailure } from '../services/failures';
 
 // "Update available" prompt for the PWA service worker (path-forward §0.5).
 // Installed-PWA users have no reload button and repeatedly wedged on stale
@@ -28,6 +29,8 @@ export function UpdatePrompt() {
         setNeedRefresh(true);
         if (armed) return;
         armed = true;
+        // One row per page load: when the banner came up, and on which build.
+        reportFailure('update_ready', {});
         const onHide = async () => {
           if (document.visibilityState !== 'hidden') return;
           // Writes IndexedDB couldn't take live only in this page: keep it.

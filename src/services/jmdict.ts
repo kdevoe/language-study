@@ -276,8 +276,12 @@ async function applyJlptFallback(byLemma: Map<string, JMDictResult>): Promise<vo
   });
 }
 
-/** Look up the JLPT level for each kanji character. Empty/failed → empty map. */
-async function fetchKanjiJlpt(chars: Set<string>): Promise<Map<string, number>> {
+/**
+ * Look up the JLPT level for each kanji character. A failed lookup reads as an
+ * empty map, or throws with `strict`: for callers that save the level, where a
+ * guess from frequency alone would overwrite a better one.
+ */
+async function fetchKanjiJlpt(chars: Set<string>, strict = false): Promise<Map<string, number>> {
   if (chars.size === 0) return new Map();
   return orLocal(async () => {
     const { data, error } = await withTimeout(
@@ -290,6 +294,7 @@ async function fetchKanjiJlpt(chars: Set<string>): Promise<Map<string, number>> 
       ((data || []) as { kanji: string; jlpt_level: number }[]).map(r => [r.kanji, r.jlpt_level]),
     );
   }, () => localKanjiJlpt(chars), (e) => {
+    if (strict) throw e;
     console.warn('kanji_jlpt fallback failed:', e);
     return new Map();
   });
@@ -314,11 +319,43 @@ function deriveJlpt(
   return derived;
 }
 
+type LevelFields = Pick<JMDictResult, 'entryId' | 'kanji' | 'jlptLevel' | 'freqRank'>;
+
+/** The fields a JLPT level is worked out from; kanji forms only for untagged entries. */
+async function fetchLevelFields(entryIds: string[]): Promise<LevelFields[]> {
+  return orLocal<LevelFields[]>(async () => {
+    const { data, error } = await withTimeout(
+      supabase.from('jmdict_entries').select('id, jlpt_level, freq_rank').in('id', entryIds),
+      LOOKUP_TIMEOUT_MS, 'jmdict level fetch');
+    if (error) throw error;
+    const entries = (data ?? []) as { id: string; jlpt_level: number | null; freq_rank: number | null }[];
+    const untagged = entries.filter((e) => e.jlpt_level == null).map((e) => e.id);
+    const forms = new Map<string, string[]>();
+    if (untagged.length > 0) {
+      const res = await withTimeout(
+        supabase.from('jmdict_kanji').select('entry_id, text').in('entry_id', untagged),
+        LOOKUP_TIMEOUT_MS, 'jmdict level forms fetch');
+      if (res.error) throw res.error;
+      for (const r of (res.data ?? []) as { entry_id: string; text: string }[]) {
+        const list = forms.get(r.entry_id);
+        if (list) list.push(r.text); else forms.set(r.entry_id, [r.text]);
+      }
+    }
+    return entries.map((e) => ({
+      entryId: e.id, kanji: forms.get(e.id) ?? [], jlptLevel: e.jlpt_level, freqRank: e.freq_rank ?? null,
+    }));
+  }, () => localEntries(entryIds), (e) => { throw e; });
+}
+
 /**
  * Resolve a JLPT level for each JMDict entry id, applying the same official-tag →
  * kanji → frequency fallback used during enrichment. Used to backfill word
  * records that were stored (e.g. read-past, pre-enrichment) without a level.
  * Chunks the id list so a large backlog doesn't blow the PostgREST `in(...)` limit.
+ * Reads only what a level needs (tag, frequency, and the kanji forms of untagged
+ * entries): this covers every known word daily, and whole entries (readings and
+ * senses too) were most of the database's load (2026-12-30). Throws when a lookup
+ * fails with no on-device copy, so an id missing from the result has no entry.
  */
 export async function fetchJlptByEntryIds(
   ids: string[],
@@ -329,7 +366,7 @@ export async function fetchJlptByEntryIds(
 
   const CHUNK = 300;
   for (let i = 0; i < unique.length; i += CHUNK) {
-    const entries = await fetchEntries(unique.slice(i, i + CHUNK));
+    const entries = await fetchLevelFields(unique.slice(i, i + CHUNK));
 
     // Gather kanji from untagged entries' surfaces for one batched fallback query.
     const needKanji = new Set<string>();
@@ -338,7 +375,7 @@ export async function fetchJlptByEntryIds(
         for (const form of e.kanji) for (const ch of form) if (hasKanji(ch)) needKanji.add(ch);
       }
     }
-    const kanjiLevels = await fetchKanjiJlpt(needKanji);
+    const kanjiLevels = await fetchKanjiJlpt(needKanji, true);
 
     for (const e of entries) {
       if (e.jlptLevel != null) {
