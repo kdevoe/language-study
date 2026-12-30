@@ -106,6 +106,12 @@ const introduce = oneAtATime((uid) => useKanjiStore.getState().introduceDaily(ui
 
 let lastDone = 0;
 
+/** When the app was last put away: a sync it interrupted has step times that count the hours suspended. */
+let hiddenAt = 0;
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') hiddenAt = Date.now(); });
+}
+
 /**
  * After a failed pull, try again on its own: waiting for the next open or return
  * left a deck as it was for hours (Dec 16: a kanji pull failed overnight and the
@@ -204,7 +210,14 @@ export async function syncAll(
       wordPull: w.value ?? null,
       kanjiDue: buildKanjiDeck().length,
       ...(retry.tries > 0 ? { retry: retry.tries } : {}),
+      ...(hiddenAt >= t0 ? { interrupted: true } : {}),
     });
+  }
+  // The day's JLPT label refresh reads every known word's level: after everything
+  // else, and never on a server that just failed a sync.
+  if (ok) {
+    void useAppStore.getState().refreshJlptLabels()
+      .catch((e) => reportFailure('labels_failed', { error: String(e).slice(0, 300) }));
   }
   return w.ok;
 }

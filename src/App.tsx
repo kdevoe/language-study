@@ -18,7 +18,7 @@ import { hasKanjiDeck } from './services/kanjiStore'
 import { supabase, storedSession, sessionUserId } from './services/supabase'
 import { checkApproval, forgetApproval, knownApproved } from './services/approval'
 import { syncAll } from './services/sync'
-import './services/failures'
+import { reportFailure } from './services/failures'
 import { clearListCaches, readListCache, writeListCache } from './services/listCache'
 import { loadActivity } from './components/ActivityStats'
 import { fetchJlptTotals } from './services/jmdict'
@@ -569,6 +569,8 @@ function App() {
     // The card shows its loading state from the tap itself, not after the
     // session check and the server lookup, which can take a few seconds on iOS.
     setProcessing(article.id, true);
+    const tappedAt = Date.now();
+    let stage = 'session';
     try {
       // Not in the local cache. It may have finished processing on the server
       // while the app was closed — pull it down before starting a fresh run.
@@ -582,6 +584,7 @@ function App() {
         userId = id;
       }
       const { fetchProcessedArticleById } = await import('./services/api');
+      stage = 'lookup';
       const fromServer = await fetchProcessedArticleById(article.id, userId);
       if (fromServer) {
         saveProcessedArticle(article.id, fromServer);
@@ -591,10 +594,15 @@ function App() {
       }
 
       // Genuinely not processed yet — process on demand, then open the Reader.
+      stage = 'process';
       const processed = await handleProcessArticle(article, userId);
       if (pendingOpenIdRef.current === article.id) open(processed);
     } catch (e) {
       console.error('[select] Failed to open article:', article.id, e);
+      // A failed tap that never reached process-article left no trace (2026-12-30).
+      if (!isOffline()) {
+        reportFailure('article_open', { stage, ms: Date.now() - tappedAt, error: String(e).slice(0, 300) });
+      }
       setActionError(await articleErrorMessage(e));
     } finally {
       setProcessing(article.id, false);

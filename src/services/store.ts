@@ -354,6 +354,8 @@ interface AppState {
   /** One pull and merge; use syncSrsWithSupabase, which runs one at a time. */
   syncSrsOnce: (userId: string) => Promise<WordPull>;
   backfillWordProgress: () => Promise<void>;
+  /** Once a day: re-read every known word's JLPT level. Throws when the lookup fails. */
+  refreshJlptLabels: () => Promise<void>;
 }
 
 // #73: rolling window of review-activity history kept in localStorage. 180 tiny
@@ -401,7 +403,27 @@ function bumpReviewDay(byDay: Record<string, number>, dayKey: string): Record<st
   return next;
 }
 
-export interface WordPull { full: boolean; rows: number }
+export interface WordPull {
+  full: boolean;
+  rows: number;
+  /** How long each part took (ms), for the sync report. */
+  phases?: Record<string, number>;
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+let labelRefresh = false;
+
+/**
+ * Words the repair pass has looked up, by kind of repair and word: some can't be
+ * repaired (no level to derive, no dictionary entry), and asking again on every
+ * sync kept the database busy for nothing. Asked again after a day or a restart.
+ */
+const repairTried = new Map<string, number>();
+type Repair = 'link' | 'reading' | 'level';
+const triedLately = (kind: Repair, id: string) => Date.now() - (repairTried.get(`${kind}:${id}`) ?? 0) < DAY_MS;
+const markTried = (kind: Repair, ids: Iterable<string>) => {
+  for (const id of ids) repairTried.set(`${kind}:${id}`, Date.now());
+};
 
 /** The word-progress sync in flight, shared by everyone who asks for one meanwhile. */
 let srsSync: { userId: string; run: Promise<WordPull>; at: number } | null = null;
@@ -1405,6 +1427,9 @@ export const useAppStore = create<AppState>()(
       syncSrsOnce: async (userId) => {
         const { fetchWordProgressSince, fetchUserPreferences } = await import('./api');
         const { hasPending } = await import('./outbox');
+        const phases: Record<string, number> = {};
+        let phaseAt = Date.now();
+        const phase = (name: string) => { phases[name] = Date.now() - phaseAt; phaseAt = Date.now(); };
 
         // Pull remote preferences and merge into local state. Not while a change
         // made here is still waiting to go up: "remote wins" would put the old
@@ -1452,6 +1477,8 @@ export const useAppStore = create<AppState>()(
           }
         }
 
+        phase('prefs');
+
         // Pull only the rows changed since the last pull (database/48's synced_at),
         // with a full pull once a day and on a device that has never pulled. The
         // full pull is what finds words missing on the server (the reconcile below).
@@ -1463,6 +1490,7 @@ export const useAppStore = create<AppState>()(
         // A failed pull stops the sync here: merging, rehydrating or reconciling
         // against part of the server's rows would treat the rest as missing.
         if (!pulled) throw new Error('word progress pull failed');
+        phase('pull');
         const remoteProgress = pulled.rows;
         // JLPT-cleanup tombstones: ignore rows the server-side fix removes or
         // remaps, so an un-migrated server can't re-add them locally (the remap
@@ -1652,45 +1680,15 @@ export const useAppStore = create<AppState>()(
           }
         }
 
+        phase('merge');
+
         // Repair words stored without a JLPT level (→ Progress "Other") and/or
         // without a difficulty (→ "Ungraded") — read-past / pre-enrichment / legacy
         // records. They carry a JMDict entry id, so the level is recoverable and a
         // first-contact difficulty can be seeded. Early-returns once backfilled.
         await get().backfillWordProgress();
 
-        // Refresh JLPT labels for entry-backed words (daily). The local cache
-        // keeps the label captured at lookup time, so server-side retagging
-        // (docs/jlpt_vocab_audit.md) left stale levels behind — 来る displayed
-        // in the N1 list while the server said N5. Server value wins here,
-        // including derived levels for now-untagged entries.
-        const lastLabelTs = get().lastJlptLabelRefreshTs ?? 0;
-        if (Date.now() - lastLabelTs > 24 * 60 * 60 * 1000) {
-          try {
-            const { fetchJlptByEntryIds } = await import('./jmdict');
-            const refreshIds = Object.values(get().wordDatabase)
-              .map((w) => w.jmdictEntryId)
-              .filter((id): id is string => !!id);
-            const levels = await fetchJlptByEntryIds(refreshIds);
-            set((state) => {
-              const db = { ...state.wordDatabase };
-              let changed = 0;
-              for (const [key, w] of Object.entries(db)) {
-                const info = w.jmdictEntryId ? levels.get(w.jmdictEntryId) : undefined;
-                if (!info) continue;
-                if ((w.jlptLevel ?? null) !== info.jlptLevel || (w.jlptDerived ?? false) !== info.jlptDerived) {
-                  db[key] = { ...w, jlptLevel: info.jlptLevel, jlptDerived: info.jlptDerived };
-                  changed++;
-                }
-              }
-              if (changed > 0) console.log(`[store] refreshed JLPT labels on ${changed} word(s)`);
-              return changed > 0
-                ? { wordDatabase: db, lastJlptLabelRefreshTs: Date.now() }
-                : { lastJlptLabelRefreshTs: Date.now() };
-            });
-          } catch (e) {
-            console.warn('[store] JLPT label refresh failed:', e);
-          }
-        }
+        phase('repair');
 
         // Reconcile local → server: words graded locally but ungraded (or absent)
         // on the server never had their grade persisted (legacy rows / failed past
@@ -1708,7 +1706,7 @@ export const useAppStore = create<AppState>()(
           /[぀-ゟ゠-ヿ一-鿿㐀-䶿々]/.test(key) && !(key.length === 1 && /[぀-ゟ゠-ヿ]/.test(key));
         // Only a full pull knows what's missing on the server; a partial one has
         // just the rows that changed.
-        const stats: WordPull = { full, rows: Object.keys(remoteProgress).length };
+        const stats: WordPull = { full, rows: Object.keys(remoteProgress).length, phases };
         if (!full) {
           set({ progressCursor: { userId, ts: Math.max(cursor!.ts, pulled.cursor ?? 0), fullAt: cursor!.fullAt } });
           return stats;
@@ -1754,8 +1752,45 @@ export const useAppStore = create<AppState>()(
           await pushWordSchedules(userId, behind.map(([key, w]) => ({ wordId: w.jmdictEntryId ?? key, w })))
             .catch((e) => console.warn('[store] schedule re-push failed:', e));
         }
+        phase('push');
         set({ progressCursor: { userId, ts: pulled.cursor ?? cursor?.ts ?? 0, fullAt: Date.now() } });
         return stats;
+      },
+
+      // Refresh JLPT labels for entry-backed words (daily, after a good sync). The
+      // local cache keeps the label captured at lookup time, so server-side retagging
+      // (docs/jlpt_vocab_audit.md) left stale levels behind — 来る displayed
+      // in the N1 list while the server said N5. Server value wins here,
+      // including derived levels for now-untagged entries.
+      refreshJlptLabels: async () => {
+        const lastLabelTs = get().lastJlptLabelRefreshTs ?? 0;
+        if (labelRefresh || Date.now() - lastLabelTs <= DAY_MS) return;
+        labelRefresh = true;
+        try {
+          const { fetchJlptByEntryIds } = await import('./jmdict');
+          const refreshIds = Object.values(get().wordDatabase)
+            .map((w) => w.jmdictEntryId)
+            .filter((id): id is string => !!id);
+          const levels = await fetchJlptByEntryIds(refreshIds);
+          set((state) => {
+            const db = { ...state.wordDatabase };
+            let changed = 0;
+            for (const [key, w] of Object.entries(db)) {
+              const info = w.jmdictEntryId ? levels.get(w.jmdictEntryId) : undefined;
+              if (!info) continue;
+              if ((w.jlptLevel ?? null) !== info.jlptLevel || (w.jlptDerived ?? false) !== info.jlptDerived) {
+                db[key] = { ...w, jlptLevel: info.jlptLevel, jlptDerived: info.jlptDerived };
+                changed++;
+              }
+            }
+            if (changed > 0) console.log(`[store] refreshed JLPT labels on ${changed} word(s)`);
+            return changed > 0
+              ? { wordDatabase: db, lastJlptLabelRefreshTs: Date.now() }
+              : { lastJlptLabelRefreshTs: Date.now() };
+          });
+        } finally {
+          labelRefresh = false;
+        }
       },
 
       // Backfill degraded cached words:
@@ -1788,7 +1823,7 @@ export const useAppStore = create<AppState>()(
             // romaji, digits) and isn't a bare single-kana parse fragment.
             if (!/[぀-ゟ一-鿿㐀-䶿々]/.test(surface)) return false;
             if (surface.length === 1 && /[぀-ゟ]/.test(surface)) return false;
-            return true;
+            return !triedLately('link', surface);
           });
         if (entrylessTargets.length > 0) {
           try {
@@ -1800,7 +1835,9 @@ export const useAppStore = create<AppState>()(
             const resolved = new Map<string, import('./jmdict').JMDictResult>();
             const CHUNK = 50;
             for (let i = 0; i < surfaces.length; i += CHUNK) {
-              const part = await lookupLemmasBatch(surfaces.slice(i, i + CHUNK));
+              const chunk = surfaces.slice(i, i + CHUNK);
+              const part = await lookupLemmasBatch(chunk);
+              markTried('link', chunk);
               part.forEach((v, k) => resolved.set(k, v));
             }
             if (resolved.size > 0) {
@@ -1853,13 +1890,13 @@ export const useAppStore = create<AppState>()(
         // Reading/furigana come straight from JMDict by entry_id (not per-user), so
         // this is a client-only re-derive — no server write. Early-returns once whole.
         const readingTargets = Object.entries(get().wordDatabase)
-          .filter(([, w]) => !!w.jmdictEntryId && !w.reading);
+          .filter(([, w]) => !!w.jmdictEntryId && !w.reading && !triedLately('reading', w.jmdictEntryId));
         if (readingTargets.length > 0) {
           try {
             const { fetchDetailsByEntryIds } = await import('./jmdict');
-            const details = await fetchDetailsByEntryIds([
-              ...new Set(readingTargets.map(([, w]) => w.jmdictEntryId!)),
-            ]);
+            const readingIds = [...new Set(readingTargets.map(([, w]) => w.jmdictEntryId!))];
+            const details = await fetchDetailsByEntryIds(readingIds);
+            markTried('reading', readingIds);
             if (details.size > 0) {
               set((state) => {
                 const newDatabase = { ...state.wordDatabase };
@@ -1886,14 +1923,22 @@ export const useAppStore = create<AppState>()(
           }
         }
 
+        // A queued word is ungraded on purpose (it waits for the daily promotion, #68).
+        // Counting it here looked up every queued word on every sync (~1,200 words,
+        // 2026-12-30), for a grade this pass then rightly never gave.
+        const needsGrade = (w: WordData) =>
+          w.difficulty == null && w.timesSeen >= 1 && (w.intakeStatus === 'active' || w.stability != null);
+        const needsLevel = (w: WordData) => w.jlptLevel == null && !triedLately('level', w.jmdictEntryId!);
         const targets = Object.entries(get().wordDatabase)
-          .filter(([, w]) => !!w.jmdictEntryId && (w.jlptLevel == null || w.difficulty == null));
+          .filter(([, w]) => !!w.jmdictEntryId && (needsLevel(w) || needsGrade(w)));
         if (targets.length === 0) return;
 
         const { fetchJlptByEntryIds } = await import('./jmdict');
         let resolved: Map<string, { jlptLevel: number | null; jlptDerived: boolean }>;
         try {
-          resolved = await fetchJlptByEntryIds(targets.map(([, w]) => w.jmdictEntryId!));
+          const levelIds = targets.filter(([, w]) => needsLevel(w)).map(([, w]) => w.jmdictEntryId!);
+          resolved = await fetchJlptByEntryIds(levelIds);
+          markTried('level', levelIds);
         } catch (e) {
           console.warn('[store] word-progress backfill failed:', e);
           return;
@@ -1925,8 +1970,7 @@ export const useAppStore = create<AppState>()(
             //    ACTIVE words: a queued word is intentionally ungraded (it waits for
             //    daily promotion), so backfill must not grade it on sight and re-open
             //    the every-word-on-sight floodgate the intake queue exists to close.
-            const isActive = next.intakeStatus === 'active' || next.stability != null;
-            if (isActive && next.difficulty == null && current.timesSeen >= 1) {
+            if (needsGrade(current)) {
               next.difficulty = clampDifficulty(seedDifficulty(next.jlptLevel ?? null, state.jlptLevel) - 1);
               next.mastery = bucketForDifficulty(next.difficulty);
               next.lastAdjustReason = 'skip';
