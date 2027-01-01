@@ -8,6 +8,7 @@ import { buildRewritePrompt } from '../_shared/rewritePrompt.ts';
 import { actingUserId, resolveCaller } from '../_shared/auth.ts';
 import { dataRule, fence, fenceInline } from '../_shared/untrusted.ts';
 import { KATAKANA_ONLY_RE, LEXICON_MIN_WORDS, buildLexicon, pickPlacements, pickTargetWords, placedUsed, type PlacedWord } from '../_shared/readerVocab.ts';
+import { type Block, joinPieces, type PartDraft, pieceStretch, pieceTargets, pieceTopicCap, resumeDraft, splitAtSentences, splitIntoPieces, writtenSoFar } from '../_shared/longformPieces.ts';
 import { JINA_CLEAN_HEADERS, cleanExtract } from '../_shared/extractClean.ts';
 import { GRAMMAR_POINTS } from '../_shared/grammarCatalogue.ts';
 import { pointsForReading, type GrammarProgress } from '../_shared/grammarRoute.ts';
@@ -42,6 +43,7 @@ const REWRITE_BACKOFF_MS = [500, 1000, 2000];
 const JOB_BUDGET_MS = 140_000;
 const REWRITE_RETRY_MIN_MS = 35_000;  // don't start another try with less than this left
 const REWRITE_START_MIN_MS = 40_000;  // nor the first one
+const RUSHED_RETRY_MIN_MS = 95_000;   // a long-read piece takes 50-115s
 const FALLBACK_MIN_MS = 50_000;       // Sonnet writing a whole article
 const CONCEPTS_TIMEOUT_MS = 15_000;   // optional: the article goes on without them
 const LEXICON_WAIT_MS = 25_000;       // optional: falls back to the concept clusters
@@ -139,6 +141,8 @@ interface RewriteUsage {
   promptTokens: number | null;
   outputTokens: number | null;
   totalTokens: number | null;
+  /** Thinking isn't in outputTokens. Near zero means a rushed draft (docs/reading-ease.md). */
+  thinkingTokens: number | null;
   attempts: number;
 }
 
@@ -149,9 +153,11 @@ interface RewriteUsage {
  *  if every attempt is short, the longest one is kept rather than failing. */
 async function runRewriteWithRetry(
   ai: GoogleGenAI, prompt: string, minParagraphs = 1, minChars = 0, deadline?: Deadline,
+  thinking?: { level: string; min: number },
 ): Promise<{ blocks: any; usage: RewriteUsage }> {
   let lastErr: unknown;
   let best: { blocks: any; usage: RewriteUsage; chars: number } | null = null;
+  let rushedOnce = false;
   for (let attempt = 0; attempt < REWRITE_MAX_ATTEMPTS; attempt++) {
     // No room for another try: keep a short rewrite if there is one, else fail with the reason.
     if (attempt > 0 && msLeft(deadline) < REWRITE_RETRY_MIN_MS) {
@@ -160,7 +166,7 @@ async function runRewriteWithRetry(
       throw new DeadlineError(`out of time after ${attempt} attempt(s): ${why.slice(0, 200)}`);
     }
     try {
-      const result = await geminiJson(ai, prompt, 32000, deadline);
+      const result = await geminiJson(ai, prompt, 32000, deadline, undefined, thinking?.level);
       const rawText = result.text
         .replace(/^```(json)?[\s\n]*/i, '')
         .replace(/[\s\n]*```$/i, '')
@@ -178,6 +184,7 @@ async function runRewriteWithRetry(
           promptTokens: u.inputTokens,
           outputTokens: u.outputTokens,
           totalTokens: u.inputTokens != null && u.outputTokens != null ? u.inputTokens + u.outputTokens : null,
+          thinkingTokens: result.thinkingTokens ?? null,
           attempts: attempt + 1,
         },
       };
@@ -185,7 +192,16 @@ async function runRewriteWithRetry(
       // paragraph-count check (2026-10-18).
       const paras = (parsed as any[]).filter((b) => b?.type === 'paragraph');
       const chars = paras.reduce((a, b) => a + String(b.text ?? '').length, 0);
-      if (paras.length >= minParagraphs && chars >= minChars) return out;
+      if (paras.length >= minParagraphs && chars >= minChars) {
+        // Rushed: barely any thinking, which is when it strays from the word list. It
+        // took seconds, so there's usually room for one more try; the draft is the fallback.
+        const rushed = !!thinking && !rushedOnce && result.thinkingTokens != null && result.thinkingTokens < thinking.min;
+        if (!rushed || msLeft(deadline) < RUSHED_RETRY_MIN_MS) return out;
+        rushedOnce = true;
+        console.warn(`[process-article] rewrite attempt ${attempt + 1} looks rushed (${result.thinkingTokens} thinking tokens): trying once more`);
+        best = { ...out, chars: Infinity };
+        continue;
+      }
       console.warn(`[process-article] rewrite attempt ${attempt + 1}/${REWRITE_MAX_ATTEMPTS} too short: ${paras.length} paragraphs (min ${minParagraphs}), ${chars} chars (min ${minChars})`);
       if (!best || chars > best.chars) best = { ...out, chars };
       if (attempt === REWRITE_MAX_ATTEMPTS - 1) break;
@@ -218,20 +234,27 @@ async function runRewriteWithRetry(
 
 /** One JSON generation on Gemini, or on Claude when Gemini is out (credits ran
  *  out on 2026-10-24 and every article failed). Same prompt either way. */
-function geminiJson(ai: GoogleGenAI, prompt: string, maxTokens = 32000, deadline?: Deadline, capMs?: number) {
+function geminiJson(ai: GoogleGenAI, prompt: string, maxTokens = 32000, deadline?: Deadline, capMs?: number, thinkingLevel?: string) {
+  let thinkingTokens: number | null = null;
   return geminiJsonOrClaude(async () => {
     const abortSignal = deadlineSignal(deadline, capMs);
     const result = await ai.models.generateContent({
       model: GEMINI_FLASH,
       contents: prompt,
-      config: { responseMimeType: 'application/json', ...(abortSignal ? { abortSignal } : {}) },
+      config: {
+        responseMimeType: 'application/json',
+        // deno-lint-ignore no-explicit-any
+        ...(thinkingLevel ? { thinkingConfig: { thinkingLevel: thinkingLevel as any } } : {}),
+        ...(abortSignal ? { abortSignal } : {}),
+      },
     });
     const meta = result.usageMetadata;
+    thinkingTokens = meta?.thoughtsTokenCount ?? null;
     return {
       text: result.text ?? '',
       usage: { model: GEMINI_FLASH, inputTokens: meta?.promptTokenCount ?? null, outputTokens: meta?.candidatesTokenCount ?? null },
     };
-  }, prompt, maxTokens, deadline);
+  }, prompt, maxTokens, deadline).then((r) => ({ ...r, thinkingTokens: r.fellBack ? null : thinkingTokens }));
 }
 
 // ── Opportunistic full-text extraction ──────────────────────────────────────
@@ -283,8 +306,12 @@ const PART_TARGET_CHARS = 10_000;
 const LONGFORM_CHARS_PER_PARAGRAPH = 900;
 const LONGFORM_MIN_PARAGRAPHS = 3;
 const LONGFORM_MAX_PARAGRAPHS = 12;
+const PIECE_MIN_PARAGRAPHS = 2;
 const IMPORT_URL_TIMEOUT_MS = 12_000; // user is actively waiting (vs 8s opportunistic news extraction)
-const PART_PENDING_FRESH_MS = 5 * 60_000; // younger pending part = a generation is in flight
+const PART_PENDING_FRESH_MS = 3 * 60_000; // a pending part that saved progress more recently is in flight (one run is 150s at most)
+// Long-read pieces (_shared/longformPieces.ts): how hard the model thinks, and
+// the thinking tokens under which a piece counts as rushed.
+const PIECE_THINKING = { level: 'MEDIUM', min: 3000 };
 
 /** Work title for a pasted import: caller-provided, else the first non-empty
  *  line of the text (blog posts usually open with their title). */
@@ -308,20 +335,6 @@ function looksLikeHeading(p: string): boolean {
   return !/[.。!?！？:：,、;]$/.test(line) && !line.includes('\n');
 }
 
-/** Last resort for a single paragraph bigger than a whole part (pasted text
- *  with its line breaks stripped): split at sentence boundaries. */
-function splitAtSentences(p: string): string[] {
-  const sentences = p.split(/(?<=[.!?。！？])\s+/);
-  const out: string[] = [];
-  let cur = '';
-  for (const s of sentences) {
-    if (cur && cur.length + s.length + 1 > PART_TARGET_CHARS) { out.push(cur); cur = ''; }
-    cur = cur ? `${cur} ${s}` : s;
-  }
-  if (cur) out.push(cur);
-  return out;
-}
-
 /**
  * Split a raw source into part chunks (design §3). Deterministic string work —
  * the SAME function runs at import time (to fix part_count) and at JIT time
@@ -336,7 +349,7 @@ function chunkSourceText(text: string): string[] {
   // the paste carries none (e.g. copied from a reader view).
   let paras = text.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
   if (paras.length <= 1) paras = text.split(/\n/).map((p) => p.trim()).filter(Boolean);
-  paras = paras.flatMap((p) => (p.length > PART_TARGET_CHARS ? splitAtSentences(p) : [p]));
+  paras = paras.flatMap((p) => (p.length > PART_TARGET_CHARS ? splitAtSentences(p, PART_TARGET_CHARS) : [p]));
 
   const numParts = Math.min(Math.ceil(text.length / PART_TARGET_CHARS), paras.length);
   const target = text.length / numParts;
@@ -617,7 +630,21 @@ async function pickGrammarPoints(supabase: any, userId: string, jlptLevel: numbe
   return pointsForReading((prefs.data?.grammar_progress ?? {}) as GrammarProgress, views, { maxLevel: jlptLevel });
 }
 
+// A part's next step: answer at once and work in the background, so the run that
+// started it can end. `handle` checks the caller as for any request.
+const NEXT_STEP_HEADER = 'x-next-step';
 Deno.serve(async (req) => {
+  if (req.headers.get(NEXT_STEP_HEADER) === '1' && typeof EdgeRuntime !== 'undefined') {
+    const again = new Request(req.url, { method: req.method, headers: req.headers, body: await req.text() });
+    EdgeRuntime.waitUntil(handle(again).then(async (res) => {
+      if (!res.ok) console.warn(`[process-article] next step returned ${res.status}: ${(await res.text()).slice(0, 200)}`);
+    }));
+    return new Response(JSON.stringify({ success: true, pending: true }), { status: 202, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+  }
+  return await handle(req);
+});
+
+async function handle(req: Request): Promise<Response> {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
   }
@@ -721,11 +748,13 @@ Deno.serve(async (req) => {
     // Prepare one part in a fresh invocation (its own wall-clock budget) and
     // don't wait for it: the caller answers at once and the Library polls.
     // Imports hand part 1 over this way, and a failed part 1 is retried this way.
-    const prepareInBackground = (workId: string, partIndex: number) => {
+    // With `next`, it's the following step of a part already claimed: that run
+    // answers 202 at once and works in the background (see Deno.serve).
+    const prepareInBackground = (workId: string, partIndex: number, next = false) => {
       const run = fetch(`${supabaseUrl}/functions/v1/process-article`, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${supabaseKey}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId, workId, partIndex }),
+        headers: { Authorization: `Bearer ${supabaseKey}`, 'Content-Type': 'application/json', ...(next ? { [NEXT_STEP_HEADER]: '1' } : {}) },
+        body: JSON.stringify({ userId, workId, partIndex, ...(next ? { next: true } : {}) }),
       })
         .then(async (res) => { if (!res.ok) console.warn(`[process-article] part ${partIndex} of ${workId} returned ${res.status}: ${(await res.text()).slice(0, 200)}`); })
         .catch((e) => console.error(`[process-article] part ${partIndex} of ${workId} failed to start:`, e));
@@ -836,7 +865,10 @@ Deno.serve(async (req) => {
     // ── Long-form state, resolved by the import / JIT branches below ─────────
     let partIndexNum = 1;
     let partCountNum = 1;
-    let importChunks: string[] | null = null;
+    // The piece of the part this run writes, and the progress so far.
+    let pieceSources: string[] = [];
+    let draft: PartDraft | null = null;
+    let partChars = 0;
     let continuity: Continuity | undefined;
     // The work a JIT part belongs to (raw_text stripped — never echo 40k back).
     let jitWork: { id: string; title: string; source_type: string } | null = null;
@@ -933,6 +965,16 @@ Deno.serve(async (req) => {
       return accepted({ work: workRow });
     }
 
+    // Progress on the part, saved on its pending row. False when the row moved on (another run finished or failed it).
+    const saveDraft = async (d: PartDraft): Promise<boolean> => {
+      const { data, error } = await supabase.from('processed_news')
+        .update({ metadata: { draft: { ...d, at: Date.now() } } })
+        .eq('user_id', userId).eq('id', partArticleId(jitWorkId, jitPartIndex)).eq('status', 'pending')
+        .select('id');
+      if (error) throw error;
+      return (data ?? []).length > 0;
+    };
+
     if (isPartJit) {
       const { data: workRow } = await supabase
         .from('long_form_works')
@@ -951,7 +993,7 @@ Deno.serve(async (req) => {
       const partId = partArticleId(workRow.id, jitPartIndex);
       const { data: existing } = await supabase
         .from('processed_news')
-        .select('status, content, created_at')
+        .select('status, content, created_at, metadata')
         .eq('user_id', userId)
         .eq('id', partId)
         .maybeSingle();
@@ -963,18 +1005,25 @@ Deno.serve(async (req) => {
           headers: { ...corsHeaders, 'Content-Type': 'application/json' },
         });
       }
+      // The next step of a part this function claimed: only from itself.
+      const isNextStep = caller.kind === 'service' && body.next === true;
+      // deno-lint-ignore no-explicit-any
+      const savedDraft = (existing?.metadata as any)?.draft as PartDraft | undefined;
+      const lastSign = Math.max(existing ? new Date(existing.created_at).getTime() : 0, savedDraft?.at ?? 0);
+      if (isNextStep && existing?.status !== 'pending') {
+        return jsonError(409, 'This part is no longer being prepared', 'part_not_pending');
+      }
       // A fresh pending row means another invocation is mid-generation; a stale
       // one (producer died) falls through and regenerates.
-      if (existing?.status === 'pending'
-        && Date.now() - new Date(existing.created_at).getTime() < PART_PENDING_FRESH_MS) {
+      if (!isNextStep && existing?.status === 'pending' && Date.now() - lastSign < PART_PENDING_FRESH_MS) {
         return jsonError(409, 'This part is already being prepared', 'part_in_progress');
       }
-      if (await countParts24h() >= PARTS_DAILY_CAP) {
+      if (!isNextStep && await countParts24h() >= PARTS_DAILY_CAP) {
         return jsonError(429, `Daily part limit reached (${PARTS_DAILY_CAP}/day). Try again tomorrow.`, 'import_limit');
       }
       // Claim the slot (mirrors the news buffer's pending model) so the Library
       // shows 準備中 and duplicate triggers back off via the check above.
-      await supabase.from('processed_news').upsert({
+      if (!isNextStep) await supabase.from('processed_news').upsert({
         id: partId,
         user_id: userId,
         title: workRow.title,
@@ -986,41 +1035,57 @@ Deno.serve(async (req) => {
         // check above and the stale-pending reclaim (database/47) see an old claim.
         created_at: new Date().toISOString(),
       }, { onConflict: 'user_id,id' });
+      // Finished pieces stay with the row, so a retry picks up where this stopped.
       failClaim = async (reason?: string) => await supabase.from('processed_news')
-        .update({ status: 'failed', metadata: { error: (reason ?? 'unknown').slice(0, 500), failed_stage: stage, failedAt: new Date().toISOString(), timings } })
-        .eq('user_id', userId).eq('id', partId);
+        .update({ status: 'failed', metadata: { error: (reason ?? 'unknown').slice(0, 500), failed_stage: stage, failedAt: new Date().toISOString(), timings, ...(draft ? { draft } : {}) } })
+        .eq('user_id', userId).eq('id', partId).eq('status', 'pending');
+      // The reader's own request: claimed, so the work goes on without them. They poll (409) until it's ready.
+      if (caller.kind === 'user') {
+        prepareInBackground(workRow.id, jitPartIndex, true);
+        return jsonError(409, 'This part is being prepared', 'part_in_progress');
+      }
 
       jitWork = { id: workRow.id, title: workRow.title, source_type: workRow.source_type };
       title = workRow.title;
       partIndexNum = jitPartIndex;
       partCountNum = chunks.length;
-      importChunks = chunks;
+      partChars = chunks[jitPartIndex - 1].length;
+      pieceSources = splitIntoPieces(chunks[jitPartIndex - 1]);
+      draft = resumeDraft(savedDraft, partChars, pieceSources.length);
 
       // Continuity (§4): distill the PREVIOUS part's generated Japanese into
       // the rolling continuity object (stored camelCase on the work row), and
       // inject it into this part's prompt. Failure degrades to the stored one.
+      // Once per part, in a step of its own: it takes up to 30s, and a piece needs the rest of a run.
       const stored: Continuity = (workRow.continuity ?? {}) as Continuity;
-      const { data: prevRow } = await supabase
-        .from('processed_news')
-        .select('content')
-        .eq('user_id', userId)
-        .eq('id', partArticleId(workRow.id, jitPartIndex - 1))
-        .maybeSingle();
-      const prevText = (((prevRow?.content as { blocks?: { type: string; text?: string }[] })?.blocks) ?? [])
-        .filter((b) => b.type === 'paragraph' && typeof b.text === 'string')
-        .map((b) => b.text)
-        .join('\n');
-      stage = 'continuity';
-      continuity = (prevText ? await extractContinuity(ai, prevText, stored, deadline) : null) ?? stored;
+      if (!draft.continuity && jitPartIndex > 1) {
+        const { data: prevRow } = await supabase
+          .from('processed_news')
+          .select('content')
+          .eq('user_id', userId)
+          .eq('id', partArticleId(workRow.id, jitPartIndex - 1))
+          .maybeSingle();
+        const prevText = (((prevRow?.content as { blocks?: { type: string; text?: string }[] })?.blocks) ?? [])
+          .filter((b) => b.type === 'paragraph' && typeof b.text === 'string')
+          .map((b) => b.text)
+          .join('\n');
+        stage = 'continuity';
+        draft.continuity = (prevText ? await extractContinuity(ai, prevText, stored, deadline) : null) ?? stored;
+        if (await saveDraft(draft)) prepareInBackground(workRow.id, jitPartIndex, true);
+        return accepted({ workId: workRow.id, partIndex: jitPartIndex });
+      }
+      continuity = (draft.continuity as Continuity | undefined) ?? stored;
     }
 
     // An import returned above once part 1 was handed off, so long-form here is a part.
     const isLongform = isPartJit;
+    const pieceCount = Math.max(1, pieceSources.length);
+    const pieceIndex = draft?.pieces.length ?? 0;
 
     // Opportunistically upgrade thin teasers to full article text. Falls back
     // to the merged teaser block (snippet) when no sources / extraction fails.
     // Long-form mode: this part's source chunk IS the source — a real full body.
-    let sourceText = isLongform ? importChunks![partIndexNum - 1] : (snippet ?? '');
+    let sourceText = isLongform ? pieceSources[pieceIndex] : (snippet ?? '');
     let sourceChars = sourceText.length;
     let fullBody = isLongform;
     stage = 'source';
@@ -1075,7 +1140,7 @@ Deno.serve(async (req) => {
     // for a full 8–10k part) instead of the news-length preference — the whole
     // point of the fidelity variant is that a part reads long.
     const targetParagraphs = isLongform
-      ? Math.max(LONGFORM_MIN_PARAGRAPHS, Math.min(LONGFORM_MAX_PARAGRAPHS, Math.round(sourceChars / LONGFORM_CHARS_PER_PARAGRAPH)))
+      ? Math.max(pieceCount > 1 ? PIECE_MIN_PARAGRAPHS : LONGFORM_MIN_PARAGRAPHS, Math.min(LONGFORM_MAX_PARAGRAPHS, Math.round(sourceChars / LONGFORM_CHARS_PER_PARAGRAPH)))
       : Math.max(1, Math.round(paragraphPref[sourceKind]));
 
     // Scale the vocab budget with length so review/new density stays constant.
@@ -1410,7 +1475,9 @@ Deno.serve(async (req) => {
       const leeches = placed.filter((p) => p.gloss);
       stretch = planStretch({ targets: targetWords.length, context: leeches.length, grammar: grammarAll.length }, isLongform);
       // A few more targets than it should use, so it can pick ones that fit the story.
-      offeredTargets = targetWords.slice(0, stretch.targets * 2);
+      // A long-read piece gets its share of the part's budget, and its own target words.
+      offeredTargets = pieceTargets(targetWords, stretch, pieceIndex, pieceCount);
+      stretch = pieceStretch(stretch, pieceIndex, pieceCount);
       const glossed = leeches.slice(0, stretch.context);
       contextWords = glossed.map((p) => p.word);
       const bare = placed.filter((p) => !p.gloss);
@@ -1442,6 +1509,7 @@ Deno.serve(async (req) => {
     // (Gemini client `ai` was created above, before the JIT continuity step.)
 
     // Pass 1: Rewrite article
+    if (!lexicon) stretch = pieceStretch(stretch, pieceIndex, pieceCount);
     const grammarPicked = grammarAll.slice(0, stretch.grammar);
     console.log(`[process-article] Stretch budget ${stretch.budget}: ${stretch.targets} target (of ${offeredTargets.length} offered), ${stretch.context} context, ${stretch.grammar} grammar`);
     const prompt1 = buildRewritePrompt({
@@ -1463,7 +1531,7 @@ Deno.serve(async (req) => {
       // Review words ride the lexicon block: the router's placements.
       lexicon: lexicon ? {
         words: lexicon.words, reviewWords: reviewPalette, targetWords: offeredTargets, contextWords,
-        targetUse: stretch.targets, contextUse: stretch.context, maxTopicWords: topicWordCap(isLongform),
+        targetUse: stretch.targets, contextUse: stretch.context, maxTopicWords: pieceTopicCap(topicWordCap(isLongform), pieceIndex, pieceCount),
       } : undefined,
       grammarPoints: grammarPicked.length ? grammarPicked.map(({ id }) => {
         const p = GRAMMAR_POINTS[id];
@@ -1472,7 +1540,11 @@ Deno.serve(async (req) => {
       // Long-form (§3–4): fidelity-leaning adapt-don't-summarize variant, with
       // continuity injected for parts after the first.
       longform: isLongform
-        ? { partIndex: partIndexNum, partCount: partCountNum, continuity }
+        ? {
+          partIndex: partIndexNum, partCount: partCountNum, continuity,
+          moreToCome: pieceIndex < pieceCount - 1,
+          written: pieceIndex > 0 ? writtenSoFar(draft!.pieces) : undefined,
+        }
         : undefined,
     });
 
@@ -1486,13 +1558,13 @@ Deno.serve(async (req) => {
     const minChars = !isLongform && sourceKind === 'full' ? targetParagraphs * 60 : 0;
     stage = 'rewrite';
     needTime(deadline, REWRITE_START_MIN_MS, 'the rewrite');
-    const { blocks: rawBlocks, usage } = await timed('rewrite', runRewriteWithRetry(ai, prompt1, Math.max(1, Math.ceil(targetParagraphs * 0.6)), minChars, deadline));
+    const { blocks: rawBlocks, usage } = await timed('rewrite', runRewriteWithRetry(ai, prompt1, Math.max(1, Math.ceil(targetParagraphs * 0.6)), minChars, deadline, isLongform ? PIECE_THINKING : undefined));
 
     // 1.3 (path-forward): real prompt size + token counts, per article. One
     // greppable line for the function logs, and persisted into metadata below
     // so cost can be aggregated with SQL instead of log spelunking.
     console.log(
-      `[process-article] usage: prompt=${usage.promptTokens} output=${usage.outputTokens} total=${usage.totalTokens} tokens, ` +
+      `[process-article] usage: prompt=${usage.promptTokens} output=${usage.outputTokens} total=${usage.totalTokens} thinking=${usage.thinkingTokens} tokens, ` +
       `attempts=${usage.attempts}, promptChars=${prompt1.length}, lexiconWords=${lexicon?.words.length ?? 0}, sourceKind=${sourceKind}`,
     );
 
@@ -1502,7 +1574,19 @@ Deno.serve(async (req) => {
     // server-side exact-surface Pass 3 — both removed: an LLM with no lexicon
     // split words at arbitrary boundaries (鎮める → 鎮 read ちん). yugen-box
     // blocks keep Gemini's keyword/reading/description (that path is reliable).
-    const processedBlocks = rawBlocks;
+    let processedBlocks = rawBlocks;
+    if (draft) {
+      draft.pieces.push(rawBlocks);
+      draft.usage.push({ ...usage, rewriteMs: timings.rewrite, targetWords: lexicon ? offeredTargets : [], lexiconWords: lexicon?.words.length ?? 0, promptChars: prompt1.length });
+      console.log(`[process-article] part ${partIndexNum} of ${jitWorkId}: piece ${draft.pieces.length}/${pieceCount} written`);
+      if (draft.pieces.length < pieceCount) {
+        stage = 'save';
+        if (await saveDraft(draft)) prepareInBackground(jitWorkId, partIndexNum, true);
+        return accepted({ workId: jitWorkId, partIndex: partIndexNum });
+      }
+      processedBlocks = joinPieces(draft.pieces);
+      sourceChars = partChars;
+    }
 
     // 4. Save. An import's work row already exists (created before part 1 was
     // handed off); a part IS an article (design §1), saved as a processed_news
@@ -1521,7 +1605,7 @@ Deno.serve(async (req) => {
       originalUrl: '',
       blocks: processedBlocks,
       date: new Date().toISOString(),
-      readTime: isLongform ? `${Math.max(2, targetParagraphs)}分で読める` : '5分で読める',
+      readTime: isLongform ? `${Math.max(2, (processedBlocks as Block[]).filter((b) => b.type === 'paragraph').length)}分で読める` : '5分で読める',
       category,
       // Echoed into content so the Feed can badge full-text articles without
       // a second query (cache hydration only selects id + content).
@@ -1580,11 +1664,14 @@ Deno.serve(async (req) => {
             promptTokens: usage.promptTokens,
             outputTokens: usage.outputTokens,
             totalTokens: usage.totalTokens,
+            thinkingTokens: usage.thinkingTokens,
             attempts: usage.attempts,
             promptChars: prompt1.length,
             lexiconWords: lexicon?.words.length ?? 0,
             targetWords: lexicon ? offeredTargets : [],
             stretch,
+            // A long-read part: every piece's own numbers (the ones above are the last piece's).
+            ...(draft ? { pieces: draft.usage } : {}),
           },
           // Which placed words were offered and which the rewrite used, so what
           // reading a placed word does can be measured (docs/word-routing.md).
@@ -1649,4 +1736,4 @@ Deno.serve(async (req) => {
       },
     );
   }
-});
+}

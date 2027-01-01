@@ -8,6 +8,8 @@ import { WordModal, WordDetails } from './WordModal';
 import {
   rewriteArticleWithGemini,
   requestWorkPart,
+  PART_POLL_MS,
+  PART_POLL_TRIES,
   isPartInProgressError,
   saveWorkReadingPosition,
   fetchProcessedArticleById,
@@ -140,9 +142,13 @@ export function Reader({ initialArticle, onComplete, onOpenPart, bookmark, onBoo
   const [nextPartState, setNextPartState] = useState<'idle' | 'preparing' | 'ready' | 'failed'>('idle');
   const nextPartArticleRef = React.useRef<NewsArticle | null>(null);
   const jitFiredRef = React.useRef<string | null>(null); // article id JIT already fired for
+  const retriedRef = React.useRef<string | null>(null);  // article id a failed JIT was retried for
+  const nextPartStateRef = React.useRef(nextPartState);
+  nextPartStateRef.current = nextPartState;
   const posSaveTimerRef = React.useRef<number | null>(null);
 
-  // JIT-prepare part N+1 (design §3: fired at ~60% of this part). Idempotent
+  // JIT-prepare part N+1, as soon as this part opens: it takes about 4 minutes
+  // to write. Tried again at ~60% if that failed (opened offline). Idempotent
   // per open part; polls through a server 409 (another invocation generating).
   const prepareNextPart = React.useCallback(async () => {
     if (!workId || !hasNextPart || !currentArticle?.id) return;
@@ -166,14 +172,14 @@ export function Reader({ initialArticle, onComplete, onOpenPart, bookmark, onBoo
         setNextPartState('ready');
       } catch (e) {
         if (isPartInProgressError(e) && triesLeft > 0) {
-          setTimeout(() => attempt(triesLeft - 1), 6000);
+          setTimeout(() => attempt(triesLeft - 1), PART_POLL_MS);
           return;
         }
         console.warn('[Reader] next-part preparation failed:', e);
         setNextPartState('failed');
       }
     };
-    attempt(20);
+    attempt(PART_POLL_TRIES);
   }, [workId, hasNextPart, partIndex, currentArticle?.id]);
 
   const retryNextPart = () => {
@@ -271,7 +277,11 @@ export function Reader({ initialArticle, onComplete, onOpenPart, bookmark, onBoo
     const totalBlocks: number = currentArticle.blocks?.length ?? 0;
     const checkJit = () => {
       const progress = (window.scrollY + window.innerHeight) / Math.max(1, document.documentElement.scrollHeight);
-      if (progress > 0.6 && hasNextPart) prepareNextPart();
+      if (progress > 0.6 && hasNextPart && nextPartStateRef.current === 'failed' && retriedRef.current !== currentArticle.id) {
+        retriedRef.current = currentArticle.id;
+        jitFiredRef.current = null;
+        prepareNextPart();
+      }
     };
     const onScroll = () => {
       checkJit();
@@ -293,10 +303,9 @@ export function Reader({ initialArticle, onComplete, onOpenPart, bookmark, onBoo
         if (userId) saveWorkReadingPosition(workId, userId, position);
       }, 1500);
     };
-    // A part shorter than ~1.7 viewports never scrolls — check once on mount so
-    // the next part still prepares. (Position saves stay scroll-driven so a
-    // quick open/close can't overwrite a saved spot with block 0.)
-    checkJit();
+    // (Position saves stay scroll-driven so a quick open/close can't overwrite a
+    // saved spot with block 0.)
+    if (hasNextPart) prepareNextPart();
     window.addEventListener('scroll', onScroll, { passive: true });
     return () => {
       window.removeEventListener('scroll', onScroll);

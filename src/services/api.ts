@@ -511,9 +511,13 @@ export async function deleteWorks(ids: string[]): Promise<void> {
   if (error) throw error;
 }
 
-/** JIT-process (or fetch, if already generated) one later part of a work.
- *  Slow on a cache miss (~10-30s, one Gemini generation); instant when the
- *  part already exists server-side. Throws on failure — see partErrorKind. */
+/** A part is written in pieces, one server run each (about 4 minutes): how long
+ *  callers poll requestWorkPart through its "in progress" answer. */
+export const PART_POLL_MS = 8000;
+export const PART_POLL_TRIES = 75;
+
+/** One later part of a work: returned if it's written, otherwise this starts it
+ *  and throws "in progress" (isPartInProgressError) until it's ready. */
 export async function requestWorkPart(
   userId: string,
   workId: string,

@@ -6,6 +6,8 @@ import {
   fetchWorkParts,
   isPartInProgressError,
   requestWorkPart,
+  PART_POLL_MS,
+  PART_POLL_TRIES,
   type WorkPartSummary,
   type WorkReadingPosition,
 } from '../services/api';
@@ -77,14 +79,14 @@ export function PartsSheet({
         load();
       } catch (e) {
         if (isPartInProgressError(e) && triesLeft > 0) {
-          setTimeout(() => attempt(triesLeft - 1), 6000);
+          setTimeout(() => attempt(triesLeft - 1), PART_POLL_MS);
           return;
         }
         console.warn('[PartsSheet] part preparation failed:', e);
         if (mountedRef.current) setPreparing((p) => ({ ...p, [index]: 'failed' }));
       }
     };
-    attempt(20);
+    attempt(PART_POLL_TRIES);
   };
 
   const byIndex = new Map((parts ?? []).map((p) => [p.index, p]));

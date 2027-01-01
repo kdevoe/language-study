@@ -44,7 +44,10 @@ const MIN_DOSSIER_CHARS = 2500;
 const TWO_PART_DOSSIER_CHARS = 6000;
 const SOURCE_MIN_CHARS = 3000;
 const SOURCE_MAX_CHARS = 24000;
-const ANNOUNCE_WAIT_MS = 300_000; // for part 1 before announcing anyway
+// One run's wait for part 1, inside the 150s wall clock. At 300s the run was killed
+// first: the job went stale and the piece was never announced (Dec 2 and 16, 2026).
+const ANNOUNCE_WAIT_MS = 110_000;
+const ANNOUNCE_GIVE_UP_MS = 12 * 60_000; // then announce anyway
 const MAX_TOPIC_FILLS = 12;       // past works given a topic line per run
 
 type Stage = 'plan' | 'research' | 'write' | 'announce';
@@ -58,6 +61,7 @@ interface Job {
   id: string; user_id: string; trigger: 'scheduled' | 'requested'; status: string;
   topic: string | null; angle: string | null; thread_id: string | null;
   plan: Plan | null; dossier: FilteredDossier | null; work_id: string | null; usage: Record<string, unknown>;
+  updated_at: string;
 }
 
 const json = (body: unknown, status = 200) =>
@@ -553,6 +557,10 @@ async function announceStage(admin: SupabaseClient, job: Job) {
     partStatus = part?.status ?? '';
     if (partStatus && partStatus !== 'pending') break;
     await new Promise((r) => setTimeout(r, 8000));
+  }
+  // Part 1 is written in pieces (about 4 minutes): keep waiting in a fresh run.
+  if ((!partStatus || partStatus === 'pending') && Date.now() - new Date(job.updated_at).getTime() < ANNOUNCE_GIVE_UP_MS) {
+    return handOff(job.id, 'announce');
   }
   const ref = { id: work.id as string, title: work.title as string };
 
