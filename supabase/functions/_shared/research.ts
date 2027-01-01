@@ -21,6 +21,10 @@ const MAX_SEARCHES = 12;     // per research call ($0.01 each)
 const MAX_FETCHES = 6;       // whole pages read
 const PAGE_TOKENS = 8000;    // per fetched page
 const MAX_ROUNDS = 8;        // pause_turn continuations
+// Thinking, the searches and the report share this. At 12,000 the report was cut
+// off mid-call and read as an empty dossier: 8 of 19 scheduled long reads, Oct-Dec
+// 2026. (The SDK refuses a non-streamed call much above 21,000.)
+const MAX_OUTPUT_TOKENS = 20_000;
 
 const REPORT_TOOL = {
   name: 'report_dossier',
@@ -74,7 +78,7 @@ export async function research(topic: string, questions: string[], usage: Usage)
   for (let round = 0; round < MAX_ROUNDS && report === null; round++) {
     const msg: any = await withBlocklist((blockedDomains) => anthropic.messages.create({
       model: RESEARCH_MODEL,
-      max_tokens: 12000,
+      max_tokens: MAX_OUTPUT_TOKENS,
       system: SYSTEM,
       tools: [
         // Direct calls (no dynamic filtering): the results stay inside this request.
@@ -88,20 +92,25 @@ export async function research(topic: string, questions: string[], usage: Usage)
     searches += msg.usage?.server_tool_use?.web_search_requests ?? 0;
     fetches += msg.usage?.server_tool_use?.web_fetch_requests ?? 0;
 
+    // Out of room mid-report: the half-written call is no dossier. Drop it and ask again below.
+    const cutOff = msg.stop_reason === 'max_tokens';
+    if (cutOff) console.warn('[research] output limit reached:', JSON.stringify({ round, out: msg.usage?.output_tokens, searches }));
     for (const b of msg.content ?? []) {
       if (b.type === 'web_search_tool_result' && Array.isArray(b.content)) {
         for (const r of b.content) if (typeof r?.url === 'string') seenHosts.push(r.url);
       }
       if (b.type === 'web_fetch_tool_result' && typeof b.content?.url === 'string') seenHosts.push(b.content.url);
-      if (b.type === 'tool_use' && b.name === 'report_dossier' && report === null) report = b.input ?? {};
+      if (b.type === 'tool_use' && b.name === 'report_dossier' && report === null && !cutOff) report = b.input ?? {};
     }
     if (report !== null) break;
     // A long research turn paused server-side: hand it back unchanged to continue.
     // Stopped without reporting: ask once for the report from what it has read.
-    messages.push({ role: 'assistant', content: msg.content });
+    messages.push({ role: 'assistant', content: cutOff ? (msg.content ?? []).filter((b: any) => b.type !== 'tool_use') : msg.content });
     if (msg.stop_reason !== 'pause_turn') {
       if (msg.stop_reason === 'tool_use') break;   // a client tool other than the report: not expected
-      messages.push({ role: 'user', content: 'Now call report_dossier with what you found.' });
+      messages.push({ role: 'user', content: cutOff
+        ? 'You ran out of room. Without searching further, call report_dossier now with the 20 most useful notes, kept short.'
+        : 'Now call report_dossier with what you found.' });
     }
   }
 

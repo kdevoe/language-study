@@ -739,3 +739,7 @@
   - [x] `app_failures`: `article_open` (which stage failed), `labels_failed`, `update_ready` (one per page load); sync rows carry word-step `phases` and `interrupted`
   - [ ] Compare sync times after a few days: `select at, device, detail->>'ms', detail->'wordPull'->'phases' from app_failures where kind = 'sync' order by at desc`
   - [ ] Apply `database/49_review_comebacks.sql` (optional; until then its writes are logged as `outbox_drop`)
+- [x] Long reads: research cut off at the output limit (Dec 31 2026)
+  - 8 of 19 scheduled long reads (Oct 28 - Dec 26) failed with "not enough material (0 notes, 0 chars)". The research call hit `max_tokens` (12,000) while writing its report, and the half-written report read as an empty dossier.
+  - [x] Limit raised to 20,000; a cut-off report is dropped and asked for again, shorter. Six failed topics rerun: 25-32 notes each.
+  - [ ] Watch Friday's run (`longread_jobs`)
