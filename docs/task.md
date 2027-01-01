@@ -743,3 +743,9 @@
   - 8 of 19 scheduled long reads (Oct 28 - Dec 26) failed with "not enough material (0 notes, 0 chars)". The research call hit `max_tokens` (12,000) while writing its report, and the half-written report read as an empty dossier.
   - [x] Limit raised to 20,000; a cut-off report is dropped and asked for again, shorter. Six failed topics rerun: 25-32 notes each.
   - [ ] Watch Friday's run (`longread_jobs`)
+- [x] Long reads written in pieces (docs/reading-ease.md › Long reads in pieces)
+  - [x] Parts split into ~3 pieces, each its own run on medium thinking, later ones shown the Japanese so far; progress kept on the pending row, so a retry resumes
+  - [x] The Reader prepares the next part when a part opens (a part takes about 3-4 minutes)
+  - [x] ハルカ's announcement waits for part 1 across runs: a 300s wait was killed at 150s, so the Dec 2 and 16 pieces were never announced
+  - [ ] Deploy process-article + write-longread; regenerate re-entry part 2
+  - [ ] After a week: `audit-reading-ease.mjs` on the new long reads, and check `usage.pieces` for rushed pieces

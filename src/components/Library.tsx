@@ -32,10 +32,10 @@ const PART_TARGET_CHARS = 10_000;
 const estimateParts = (chars: number) => Math.max(1, Math.ceil(chars / PART_TARGET_CHARS));
 // Part 1 is prepared in the background after an import; the list polls while
 // one is on the way. A part 1 still missing or pending this long after the
-// import (or retry) was handed off is treated as failed: a generation takes
-// under a minute or two, and the server frees a stuck claim after 5 minutes.
+// import (or retry) was handed off is treated as failed: a part takes about 4
+// minutes, written in pieces, and the server frees a stuck claim after 15.
 const POLL_MS = 5000;
-const PART_ONE_STALE_MS = 6 * 60_000;
+const PART_ONE_STALE_MS = 12 * 60_000;
 
 type PartOneState = 'ready' | 'preparing' | 'failed';
 function partOneState(work: LongFormWork, startedAt: number): PartOneState {

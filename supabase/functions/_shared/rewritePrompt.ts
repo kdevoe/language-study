@@ -109,6 +109,13 @@ export interface RewriteInput {
       properNouns?: Record<string, string>;
       styleNote?: string;
     };
+    /**
+     * A part written in pieces (longformPieces.ts): the source is one piece of it.
+     * `written` is the Japanese so far, which this piece is joined straight onto;
+     * `moreToCome` is set on every piece but the last, so it doesn't wrap up.
+     */
+    written?: { text: string; explained: string[] };
+    moreToCome?: boolean;
   };
 }
 
@@ -232,7 +239,9 @@ GRAMMAR PRACTICE — the reader is working on these grammar points: ${grammar.ma
   // variants; only Rule 1 (tone) differs, so the news template below keeps its
   // original inline text byte-for-byte.
   if (input.longform) {
-    const { partIndex, partCount } = input.longform;
+    const { partIndex, written, moreToCome } = input.longform;
+    // A piece with more to come ends mid-work, like a part before the last.
+    const partCount = moreToCome ? Math.max(input.longform.partCount, partIndex + 1) : input.longform.partCount;
     const cont = input.longform.continuity;
     const isSerial = partCount > 1;
     const isFinal = partIndex >= partCount;
@@ -253,6 +262,15 @@ CONTINUITY — the reader has already read part${partIndex > 2 ? 's 1–' + (par
 Do NOT re-introduce people or re-explain context the previous parts already covered. Open as a continuation, not a fresh start.`;
     }
 
+    const writtenPrompt = written ? `
+ALREADY WRITTEN — the Japanese below is the first section of this SAME part, exactly as the reader will see it. Your text is joined directly after its last sentence, with no break or heading between them:
+${fence('written', written.text)}
+- Carry straight on from its last sentence, in the same voice. Open with a natural link where the topic moves on.
+- Never repeat or re-introduce anything it already said. Use the same Japanese wording it used for the same people, things and ideas.
+- Already explained, so no new yugen-box: ${written.explained.join('、') || '(none)'}
+- It is there for continuity only. The ALLOWED LIST below still decides which words you may use, even if the section above used others.
+` : '';
+
     const serialNote = isSerial
       ? ` This is part ${partIndex} of ${partCount}; the source below is exactly this part's segment of the original.`
       : '';
@@ -262,10 +280,10 @@ Do NOT re-introduce people or re-explain context the previous parts already cove
 
     return `
 You are adapting an English text into natural Japanese for a JLPT ${jlptStr} learner. The work is titled ${fenceInline('title', title)}.${serialNote}
-LEVEL GUIDANCE: ${levelConfig.description}${continuityPrompt}
+LEVEL GUIDANCE: ${levelConfig.description}${continuityPrompt}${writtenPrompt}
 Source (the original English text${isSerial ? "'s segment for this part" : ''}):
 ${fence('source', sourceText)}
-${dataRule(['title', 'source', 'summary', 'style'])}
+${dataRule(['title', 'source', 'summary', 'style', ...(written ? ['written'] : [])])}
 
 ADAPT, DO NOT SUMMARIZE — THE READER CHOSE THIS TEXT AND WANTS TO READ IT, NOT A DIGEST OF IT:
 - Cover the source's content IN ORDER, at full detail: keep its examples, anecdotes, reasoning steps, and specifics. Aim for about ${targetParagraphs} paragraphs.
