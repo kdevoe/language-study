@@ -138,7 +138,7 @@ export function Today({ onStartReview, onOpenWork, onOpenArticle, onShowNews, on
 
 
   const mountedRef = useRef(true);
-  useEffect(() => () => { mountedRef.current = false; }, []);
+  useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
 
   // Both blocks start from the lists 本棚 and 番組 last loaded, then refresh.
   const [picked, setPicked] = useState(() => pickContinueWork(readListCache<LongFormWork>('works') ?? []));
@@ -188,7 +188,8 @@ export function Today({ onStartReview, onOpenWork, onOpenArticle, onShowNews, on
     setOpeningWork(true);
     try {
       const opened = await fetchWorkResumeArticle(work, userId);
-      if (opened) onOpenWork(work, opened.article, opened.resumeBlock);
+      // Left 今日 while it loaded: don't pull them back into it.
+      if (opened && mountedRef.current) onOpenWork(work, opened.article, opened.resumeBlock);
     } finally {
       if (mountedRef.current) setOpeningWork(false);
     }

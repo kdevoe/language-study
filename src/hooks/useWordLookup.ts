@@ -79,6 +79,9 @@ export function useWordLookup({ onWordTouched, grades = false }: {
   };
   const mergeWordRecords = useAppStore((s) => s.mergeWordRecords);
   const insightSeq = useRef(0);
+  // Which panel is showing: every open and close moves it on, so a slow lookup or
+  // translation can't reopen a closed panel or replace the one opened since.
+  const panelSeq = useRef(0);
 
   // Grammar insights are contextual (they explain the word in *this* sentence), so
   // they're fetched fresh on every tap rather than served from wordDatabase — a
@@ -124,6 +127,8 @@ export function useWordLookup({ onWordTouched, grades = false }: {
 
   const placeAt = (tap: Tap) => {
     lastTap.current = tap;
+    panelSeq.current++;
+    setIsModalLoading(false); // an earlier lookup may still be loading
     // USER: "prefereably drop down from the top unless there is not enough space"
     // We favor Top anchor (Word at bottom half)
     // Threshold biased towards Top: if word is below 38vh, use Top.
@@ -219,6 +224,7 @@ export function useWordLookup({ onWordTouched, grades = false }: {
     });
     setActiveHighlightId(tokenId);
     setIsModalLoading(true);
+    const seq = panelSeq.current;
 
     try {
       // 1. QUICK PATH (JMDict Instant or Groq Fallback)
@@ -235,7 +241,8 @@ export function useWordLookup({ onWordTouched, grades = false }: {
         pos: quickDef.pos,
         jmdictEntryId: quickDef.jmdictEntryId
       };
-      setSelectedWord(combinedInitial);
+      const showing = seq === panelSeq.current;
+      if (showing) setSelectedWord(combinedInitial);
 
       // The lookup may resolve an entry_id for a token that had none pre-linked. Its
       // canonical key is that id — migrate the surface-keyed record we just created
@@ -247,15 +254,16 @@ export function useWordLookup({ onWordTouched, grades = false }: {
       }
 
       // 2. SMART PATH (Claude Haiku) - contextual grammar insight, always fresh
-      loadGrammarInsight(word, contextSentence, canonKey, { ...combinedInitial, surface: word }, patterns);
+      if (showing) loadGrammarInsight(word, contextSentence, canonKey, { ...combinedInitial, surface: word }, patterns);
 
       // Cache initial quick data
       saveWordDefinition(canonKey, { ...combinedInitial, surface: word });
       // Now that the JLPT level is known, nudge difficulty up for this lookup.
       gradeLookup(canonKey, quickDef.jlptLevel);
-      setIsModalLoading(false);
+      if (showing) setIsModalLoading(false);
     } catch (err) {
       console.error("Word lookup failed:", err);
+      if (seq !== panelSeq.current) return;
       const timedOut = /timed out/i.test(err instanceof Error ? err.message : String(err));
       const message = isOffline()
         ? 'Not in the offline dictionary. Try again once you’re online.'
@@ -274,7 +282,7 @@ export function useWordLookup({ onWordTouched, grades = false }: {
   const translateSentence = async (sentence: string, sentenceId: string, e: TapEvent, context: string, points?: GrammarHit[]) => {
     if (touchLock.isLocked()) return;
     if (selectedSentence?.id === sentenceId && !grammarStack.length) {
-      setSelectedSentence(null);
+      clearSelection();
       return;
     }
     placeAt(tapOf(e));
@@ -284,7 +292,9 @@ export function useWordLookup({ onWordTouched, grades = false }: {
     setSelectedSentence({ text: sentence, translation: '', id: sentenceId });
     setActiveHighlightId(sentenceId);
     setIsModalLoading(true);
+    const seq = panelSeq.current;
     const translation = await fetchSentenceTranslation(sentence, context);
+    if (seq !== panelSeq.current) return;
     setSelectedSentence({ text: sentence, translation, id: sentenceId });
     setIsModalLoading(false);
   };
@@ -331,6 +341,8 @@ export function useWordLookup({ onWordTouched, grades = false }: {
   };
 
   const clearSelection = () => {
+    panelSeq.current++;
+    setIsModalLoading(false);
     setSelectedWord(null);
     setSelectedSentence(null);
     setGrammarStack([]);

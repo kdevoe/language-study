@@ -17,7 +17,15 @@ npm run preview    # Preview production build locally
 
 Set `VITE_DEV_MODE=true` in `.env` to bypass auth and onboarding during local development.
 
-There is no test suite configured.
+Tests so far (no full suite yet):
+
+```bash
+npm run test:screens   # the real app in Chrome against a fake server with late replies (~1 min); add a case for every screen bug
+```
+
+Logic checks are single scripts: `scripts/test-*.mjs`, run with `node`.
+
+**Late results never take over the screen.** Work that finishes after an `await` may update a cache or a badge, but it opens, closes or replaces something only if the learner is still where they asked for it (`navSeqRef` in `App.tsx`, `panelSeq` in `useWordLookup.ts`).
 
 ### Supabase Edge Functions
 

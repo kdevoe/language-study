@@ -749,3 +749,12 @@
   - [x] ハルカ's announcement waits for part 1 across runs: a 300s wait was killed at 150s, so the Dec 2 and 16 pieces were never announced
   - [ ] Deploy process-article + write-longread; regenerate re-entry part 2
   - [ ] After a week: `audit-reading-ease.mjs` on the new long reads, and check `usage.pieces` for rushed pieces
+- [x] Late results taking over the screen (Dec 31 2026)
+  - Part 1's word linking finished after part 2 was opened and replaced it: part 2 sat on "Initializing feed..." for good.
+  - [x] Reader, long reads, chat links, popups and written articles open or change something only if the learner is still there; an article that took a while turns READY instead of opening once they've touched the screen
+  - [x] READY shows on a headline written after the feed loaded (also checked on coming back to the app); new cards don't push down the ones on screen
+  - [x] An app update no longer reloads in the middle of an article, a player or a card session
+  - [x] `npm run test:screens`: 7 cases, 6 of which fail on the code before this
+  - [ ] Run the tests on every change (GitHub Actions); run-throughs of review, listening, import and sync; random tapping on a slow server
+  - [ ] Podcasts stuck in `scripting`/`voicing` are never marked failed (5 since Nov 16)
+  - [ ] Backups: `.github/workflows` and `scripts/backup.sh` exist only on the Mac, so the daily backup has never run on GitHub
