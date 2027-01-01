@@ -39,6 +39,17 @@ import { clearPack, refreshPackIfStale } from './services/offlinePack'
 import { isOffline } from './services/packStore'
 
 const DEV_MODE = import.meta.env.VITE_DEV_MODE === 'true';
+// How many news cards the feed shows at once.
+const FEED_CARDS = 5;
+/** Where new cards go so none of the ones showing move. */
+function afterShownCards(list: NewsArticle[], dismissed: string[]): number {
+  let shown = 0;
+  for (let i = 0; i < list.length; i++) {
+    if (list[i]?.id && !dismissed.includes(list[i].id)) shown++;
+    if (shown === FEED_CARDS) return i + 1;
+  }
+  return list.length;
+}
 // Away this long: re-sync progress on return. A pull brings only what changed
 // since the last one (database/48), so it's cheap: switching from the iPad to the
 // phone a moment later still shows its grades.
@@ -181,7 +192,14 @@ function App() {
   }, [articles, isReplenishing, isLoadingFeed, isEndOfFeed]);
 
 
-  const loadHub = async () => {
+  // One load at a time: start-up asks from several places, and a second answer
+  // replaced the list while it was being read.
+  const hubLoadRef = useRef<Promise<void> | null>(null);
+  const loadHub = (): Promise<void> => {
+    hubLoadRef.current ??= runHubLoad().finally(() => { hubLoadRef.current = null; });
+    return hubLoadRef.current;
+  };
+  const runHubLoad = async () => {
     setIsLoadingFeed(true);
     setIsEndOfFeed(false);
     try {
@@ -252,29 +270,41 @@ function App() {
   // — exactly the "I swiped everything and it's stuck on raw cards" report. This
   // prepends any freshly-produced ready article into the live feed. Returns true
   // if it added at least one (so the watcher can stop early).
+  const feedOnScreenRef = useRef(false);
+  feedOnScreenRef.current = activeTab === 'today' || (activeTab === 'read' && readSegment === 'news' && newsView === 'hub');
   const articlesRef = useRef<NewsArticle[]>([]);
   articlesRef.current = articles;
   const surfaceReadyBuffer = useCallback(async (): Promise<boolean> => {
-    if (DEV_MODE) return false;
+    if (DEV_MODE || isOffline()) return false;
     const { data: { session } } = await supabase.auth.getSession();
     const userId = session?.user?.id;
     if (!userId) return false;
     const ready = await fetchReadyBufferArticles(userId);
-    if (ready.length === 0) return false;
-    const have = new Set(articlesRef.current.map(a => a?.id).filter(Boolean));
-    const fresh = ready.filter(a => a && a.id && !have.has(a.id));
-    if (fresh.length === 0) return false;
-    // Cache so they open instantly and show the READY badge.
+    // Cache every ready one so it opens instantly and shows the READY badge, also
+    // when its headline is already in the feed: that card kept looking unwritten,
+    // and a tap on it started "generating" an article that was done.
     const cache = useAppStore.getState().articlesCache;
-    const add: Record<string, NewsArticle> = {};
-    fresh.forEach(a => { add[a.id] = a; });
-    useAppStore.getState().setArticlesCache({ ...add, ...cache });
-    setArticles(prev => {
-      const ids = new Set(prev.map(a => a?.id).filter(Boolean));
-      const toAdd = fresh.filter(a => !ids.has(a.id));
-      return toAdd.length ? [...toAdd, ...prev] : prev;
-    });
-    return true;
+    const fresh = ready.filter(a => a && a.id && !cache[a.id]);
+    const have = new Set(articlesRef.current.map(a => a?.id).filter(Boolean));
+    if (fresh.length > 0) {
+      const add: Record<string, NewsArticle> = {};
+      fresh.forEach(a => { add[a.id] = a; });
+      useAppStore.getState().setArticlesCache({ ...add, ...cache });
+    }
+    const missing = ready.filter(a => a && a.id && !have.has(a.id));
+    if (missing.length > 0) {
+      // On top, unless the feed is on screen: cards moving down under a finger
+      // open the wrong article, so there they join below the ones showing.
+      const onScreen = feedOnScreenRef.current;
+      setArticles(prev => {
+        const ids = new Set(prev.map(a => a?.id).filter(Boolean));
+        const toAdd = missing.filter(a => !ids.has(a.id));
+        if (!toAdd.length) return prev;
+        const at = onScreen ? afterShownCards(prev, useAppStore.getState().dismissedArticleIds || []) : 0;
+        return [...prev.slice(0, at), ...toAdd, ...prev.slice(at)];
+      });
+    }
+    return fresh.length > 0 || missing.length > 0;
   }, []);
 
   // A read/dismiss that moves a buffer row triggers server production (~10-20s of
@@ -470,6 +500,7 @@ function App() {
       if (!hiddenAt || Date.now() - hiddenAt < RESYNC_AWAY_MS) return;
       hiddenAt = 0;
       void syncAll(uid, { trigger: 'resume' });
+      void surfaceReadyBuffer().catch(() => {}); // articles written while away
     };
     document.addEventListener('visibilitychange', onVisibility);
     return () => document.removeEventListener('visibilitychange', onVisibility);
@@ -529,8 +560,27 @@ function App() {
   // must NOT yank them into an article they're no longer waiting for — it just
   // lands in the cache (READY badge) for them to open on their own terms.
   const pendingOpenIdRef = useRef<string | null>(null);
+  const pendingNavRef = useRef(0);
+  const pendingTouchRef = useRef(0);
+
+  // Moves on whenever the learner goes somewhere (a tab, a page, an article, back).
+  // Work that finishes later opens something only if they're still where they asked.
+  const navSeqRef = useRef(0);
+  // Every touch or wheel. An article can take a minute to write; by then anyone who
+  // has touched the screen is doing something else, so it only turns READY.
+  const touchSeqRef = useRef(0);
+  useEffect(() => {
+    const bump = () => { touchSeqRef.current++; };
+    window.addEventListener('pointerdown', bump, { capture: true, passive: true });
+    window.addEventListener('wheel', bump, { capture: true, passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', bump, { capture: true });
+      window.removeEventListener('wheel', bump, { capture: true });
+    };
+  }, []);
 
   const openReader = useCallback((article: NewsArticle) => {
+    navSeqRef.current++;
     setActiveArticle(article);
     setNewsView('reading');
     setShowNav(true);
@@ -543,6 +593,9 @@ function App() {
     // Mark this as the live open request. Any in-flight processing for a PREVIOUS
     // tap will see a changed token when it resolves and decline to navigate.
     pendingOpenIdRef.current = article.id;
+    pendingNavRef.current = ++navSeqRef.current;
+    pendingTouchRef.current = touchSeqRef.current;
+    const stillWaiting = () => pendingOpenIdRef.current === article.id && pendingNavRef.current === navSeqRef.current;
     // Opening marks the article read (so it's never pulled back in as a fresh
     // suggestion) but does NOT remove it from the visible feed — the user
     // dismisses it manually when they're done with it. Only once it opens, with
@@ -558,8 +611,9 @@ function App() {
     // served to flash the article you're currently reading down to a spinner the moment
     // you tapped a different one — before the new article had even finished loading.
 
-    if (articlesCache[article.id]) {
-      open(articlesCache[article.id]);
+    const cachedNow = useAppStore.getState().articlesCache[article.id];
+    if (cachedNow) {
+      open(cachedNow);
       return;
     }
 
@@ -589,14 +643,14 @@ function App() {
       if (fromServer) {
         saveProcessedArticle(article.id, fromServer);
         // Cached now; only navigate if the user is still waiting on THIS article.
-        if (pendingOpenIdRef.current === article.id) open(fromServer);
+        if (stillWaiting()) open(fromServer);
         return;
       }
 
       // Genuinely not processed yet — process on demand, then open the Reader.
       stage = 'process';
       const processed = await handleProcessArticle(article, userId);
-      if (pendingOpenIdRef.current === article.id) open(processed);
+      if (stillWaiting() && pendingTouchRef.current === touchSeqRef.current) open(processed);
     } catch (e) {
       console.error('[select] Failed to open article:', article.id, e);
       // A failed tap that never reached process-article left no trace (2026-12-30).
@@ -616,6 +670,7 @@ function App() {
   };
 
   const handleBackToHub = () => {
+    navSeqRef.current++;
     setNewsView('hub');
     setShowNav(true);
     surfaceReadyBuffer(); // returning to the feed: pull in anything produced while reading
@@ -630,6 +685,7 @@ function App() {
 
   // ── Library (書庫): long-form works, read in the same Reader ────────────────
   const handleOpenWork = useCallback((work: LongFormWork, article: NewsArticle, resumeBlockIndex = 0) => {
+    navSeqRef.current++;
     // Cache first so the Reader's cache path opens it instantly (never re-processes).
     saveProcessedArticle(article.id, article);
     setActiveWork(work);
@@ -646,6 +702,7 @@ function App() {
   // Moving between parts (続きを読む, 前の部, 目次, しおりに戻る): swap the Reader
   // (keyed by article id) to that part, from the top or at the しおり block.
   const handleOpenWorkPart = useCallback((article: NewsArticle, resumeBlock: number) => {
+    navSeqRef.current++;
     saveProcessedArticle(article.id, article);
     setActiveWorkArticle(article);
     setWorkResumeBlock(resumeBlock);
@@ -654,6 +711,7 @@ function App() {
   }, [saveProcessedArticle]);
 
   const handleBackToLibrary = () => {
+    navSeqRef.current++;
     setLibraryView('list');
     setShowNav(true);
   };
@@ -669,6 +727,7 @@ function App() {
 
   // ── LISTEN (聴く): generated podcasts ─────────────────────────────────────
   const handleOpenEpisode = useCallback((episode: PodcastEpisode) => {
+    navSeqRef.current++;
     // Runs inside the opening tap: unlock the shared audio element so the
     // player can start the episode as soon as it loads (services/sharedAudio.ts).
     unlockSharedAudio();
@@ -679,6 +738,7 @@ function App() {
   }, []);
 
   const handleOpenSong = useCallback((song: Song, queue: Song[] = [song], context: string | null = null) => {
+    navSeqRef.current++;
     unlockSharedAudio(); // inside the tap, as for episodes
     setActiveEpisode(null);
     setSongQueue({ songs: queue, context });
@@ -701,6 +761,7 @@ function App() {
   // Switching tabs (bottom nav or a heading's settings button) always lands at the
   // top with the chrome showing; the previous tab's scroll offset never carries over.
   const handleTabChange = useCallback((tab: Tab) => {
+    navSeqRef.current++;
     muteChromeScroll();
     window.scrollTo(0, 0);
     setShowNav(true);
@@ -746,13 +807,17 @@ function App() {
   const openWorkById = async (id: string) => {
     const userId = session?.user?.id;
     if (!userId) return;
+    const nav = navSeqRef.current;
+    const movedOn = () => nav !== navSeqRef.current;
     try {
       const work = (await fetchWorks(userId)).find((w) => w.id === id);
       const opened = work ? await fetchWorkResumeArticle(work, userId) : null;
+      if (movedOn()) return;
       if (work && opened) handleTodayWork(work, opened.article, opened.resumeBlock);
       else showRead('shelf');
     } catch (e) {
       console.warn('[app] open work from chat failed:', e);
+      if (movedOn()) return;
       showRead('shelf');
     }
   };
@@ -779,7 +844,7 @@ function App() {
     ? visibleArticles
     : lastNews.filter(a => !(dismissedArticleIds || []).includes(a.id));
   // The title switches of 読む (ニュース | 本棚) and 聞く (番組 | 音楽); a switch lands at the top.
-  const switchPage = (apply: () => void) => { muteChromeScroll(); window.scrollTo(0, 0); apply(); };
+  const switchPage = (apply: () => void) => { navSeqRef.current++; muteChromeScroll(); window.scrollTo(0, 0); apply(); };
   const readTitleSwitch: TitleSwitch = {
     pages: ['news', 'library'],
     onSwitch: (id) => switchPage(() => setReadSegment(id === 'library' ? 'shelf' : 'news')),
@@ -904,7 +969,7 @@ function App() {
     <OpenSettingsContext.Provider value={openSettings}>
     <TutorProvider>
     <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column' }}>
-      <UpdatePrompt />
+      <UpdatePrompt busy={isReading || (activeTab === 'flashcards' && studyFocus)} />
       {actionError && (
         <div
           role="alert"
@@ -999,7 +1064,7 @@ function App() {
             {/* Same 1.6rem (1rem heading margin + 0.6rem) to the first content as every tab page. */}
             <div style={{ height: '0.6rem' }} />
             <Feed 
-              articles={visibleArticles.slice(0, 5)} 
+              articles={visibleArticles.slice(0, FEED_CARDS)} 
               isLoading={isLoadingFeed} 
               isReplenishing={isReplenishing}
               onSelect={handleSelectArticle} 

@@ -19,7 +19,10 @@ const UPDATE_CHECK_MS = 60 * 60 * 1000;
 const SAVE_WAIT_MS = 3000;
 let armed = false;
 
-export function UpdatePrompt() {
+/** `busy`: in an article, a player or a card session. Reloading would lose the place. */
+export function UpdatePrompt({ busy }: { busy: boolean }) {
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
   const [needRefresh, setNeedRefresh] = useState(false);
   const updateSW = useRef<((reload?: boolean) => Promise<void>) | null>(null);
 
@@ -33,6 +36,8 @@ export function UpdatePrompt() {
         reportFailure('update_ready', {});
         const onHide = async () => {
           if (document.visibilityState !== 'hidden') return;
+          // Mid-article: wait for the next time they leave, or a tap on the banner.
+          if (busyRef.current) return;
           // Writes IndexedDB couldn't take live only in this page: keep it.
           if (writesOnlyInMemory()) return;
           document.removeEventListener('visibilitychange', onHide);

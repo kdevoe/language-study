@@ -212,7 +212,7 @@ export function Reader({ initialArticle, onComplete, onOpenPart, bookmark, onBoo
       article = await fetchProcessedArticleById(id, userId).catch(() => null);
       setOpeningPart(false);
     }
-    if (!article) return;
+    if (!article || !mountedRef.current) return; // left while it loaded: stay where they went
     setPartsSheetOpen(false);
     const mark = bookmarkRef.current;
     onOpenPart?.(article, resume && mark?.partIndex === index ? mark.blockIndex : 0);
@@ -390,29 +390,29 @@ export function Reader({ initialArticle, onComplete, onOpenPart, bookmark, onBoo
     if (el) visObserverRef.current?.observe(el);
   }, []);
 
-  // Tracks the article currently being loaded so a slow background enrichment
-  // from a previous article can't clobber a newer one the reader switched to.
-  const loadIdRef = React.useRef<string | null>(null);
+  const mountedRef = React.useRef(true);
+  useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
+
 
   // Tokenize + dictionary-link the article on the client, then swap in the
   // enriched blocks and cache them. Runs in the background so the raw text shows
   // immediately (sub-second flash on the very first session, then dict-cached).
   const enrichInBackground = (article: any) => {
     if (!article || isEnriched(article.blocks)) return;
-    const loadId = article.id ?? null;
     enrichArticle(article.blocks)
       .then((blocks) => {
-        if (loadIdRef.current !== loadId) return; // reader moved on
         const enriched = { ...article, blocks };
-        setCurrentArticle(enriched);
         if (article.id) saveProcessedArticle(article.id, enriched);
+        // Only if this article is still the open one. Each part or article has its
+        // own Reader, so this can land after the learner moved on; checked against
+        // this Reader's own state, it replaced the article being read with the one
+        // before it, and the new Reader sat on its loading screen (Dec 31 2026).
+        if (useAppStore.getState().currentArticle?.id === article.id) setCurrentArticle(enriched);
       })
       .catch((e) => console.warn('[Reader] enrichment failed:', e));
   };
 
   const loadArticle = async () => {
-    loadIdRef.current = initialArticle?.id ?? null;
-
     // 1. Check Cache first for instant return. Read imperatively — the Reader has no
     // reactive subscription to articlesCache (see the store hooks above).
     const articlesCache = useAppStore.getState().articlesCache;
@@ -446,6 +446,7 @@ export function Reader({ initialArticle, onComplete, onOpenPart, bookmark, onBoo
         selectedRaw.title, snippet, (step) => setLoadingStep(step)
       );
       const processed = { ...selectedRaw, blocks: rewrittenBlocks };
+      if (!mountedRef.current) return; // the learner moved on
       setCurrentArticle(processed);
       // 3. Save to cache for next time
       if (selectedRaw.id) saveProcessedArticle(selectedRaw.id, processed);

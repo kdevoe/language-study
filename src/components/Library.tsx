@@ -94,7 +94,7 @@ export function Library({ onOpenWork, titleSwitch }: Props) {
   );
   const [error, setError] = useState<string | null>(null);
   const mountedRef = useRef(true);
-  useEffect(() => () => { mountedRef.current = false; }, []);
+  useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
 
   // The list's toast fades; inside the import sheet the message stays until the
   // next attempt, since the sheet reopening on a failure covers the list.
@@ -191,6 +191,7 @@ export function Library({ onOpenWork, titleSwitch }: Props) {
     setOpeningId(work.id);
     try {
       const opened = await fetchWorkResumeArticle(work, userId);
+      if (!mountedRef.current) return; // left 本棚 while it loaded
       if (!opened) { setError('この作品を読み込めませんでした。'); return; }
       onOpenWork(work, opened.article, opened.resumeBlock);
     } finally {
